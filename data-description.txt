@@ -1,0 +1,5 @@
+For each session, you will find 3 files:
+- Behavior_data.csv: (n_times x n_variables) this refers to the animal’s position, velocity and trial number
+- mad_data.csv: (n_neurons,) For each neuron the Mean Absolute Deviations of its original calcium transient. You can use this to binarize the spikes.
+- spikes_data.csv (n_times, n_neurons): for each neuron, its deconvolved transient.
+

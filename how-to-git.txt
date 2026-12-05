@@ -1,0 +1,61 @@
+
+To start:
+
+    git clone git@github.com:JoiKjerulf/EPFL_ML_Projects.git
+
+or if SSH not configured:
+
+    git clone https://github.com/JoiKjerulf/EPFL_ML_Projects.git
+
+then:
+
+    cd EPFL_ML_Projects
+    git switch -c Joey
+    git push -u origin Joey
+
+
+Branches:
+
+    git switch main             # go to main
+    git pull                    # get latest changes
+    git switch -c Joey         # create + switch to Joey
+    git switch Joey            # switch to Joey
+    git branch                  # list branches
+
+
+Typical workflow:
+
+    git switch main
+    git pull
+    git switch Joey
+
+
+Make changes:
+
+    git status                  # check what changed
+    git add .                   # stage changes
+    git status                  # check what will be committed
+    git commit -m "my message"  # commit
+    git push                    # push current branch
+
+
+Then open a Pull Request on GitHub so others can see Joey -> main
+Do not push to main, that usually causes problems
+
+Common fixes:
+
+    git push -u origin Joey    # first push of a new branch
+    git restore file.py         # discard local changes
+    git restore --staged file.py # unstage a file
+
+
+If push is rejected because your branch is behind:
+
+    git switch main             # go to main
+    git pull                    # get latest changes
+    git switch Joey             # switch to Joey
+    git merge main              # bring changes from main to Joey
+    git push                    # push current branch
+
+
+Rule of thumb is don't work directly on main, always use your personal branch

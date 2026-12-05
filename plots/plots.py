@@ -1,0 +1,306 @@
+"""Plot saved results. Each call selects its recording, setup and folds explicitly."""
+
+from math import ceil
+
+import matplotlib.pyplot as plt
+from matplotlib.colors import PowerNorm
+import numpy as np
+
+from main.helpers import select_folds
+from main.recordings import development_recordings
+
+
+def sample_description(results):
+    # Keep the observation type visible, since averaging changes what one error measures.
+    descriptions = {(result.training_samples, result.test_samples) for result in results}
+    if len(descriptions) != 1:
+        raise ValueError("Plot one training method and one test observation type at a time.")
+    training, testing = descriptions.pop()
+    return f"Training on {training.lower()} · testing on {testing.lower()}"
+
+
+def confusion_counts(results, edges):
+    size = len(edges) - 1
+    counts = np.zeros((size, size), dtype=int)
+
+    # Rebin physical positions using display edges shared by every selected fold.
+    for result in results:
+        measured = np.searchsorted(edges[1:-1], result.measured, side="right")
+        predicted = np.searchsorted(edges[1:-1], result.predicted, side="right")
+        # Each frame adds one count, even when many frames hit the same cell.
+        np.add.at(counts, (measured, predicted), 1)
+    return counts
+
+
+def draw_confusion(axis, results, edges, normalize):
+    counts = confusion_counts(results, edges)
+    values = counts
+
+    # Divide by the number of frames measured in each row. Empty rows stay zero.
+    if normalize:
+        totals = counts.sum(axis=1, keepdims=True)
+        values = np.divide(counts, totals, out=np.zeros_like(counts, dtype=float), where=totals > 0)
+
+    # A normalized cell is a proportion between zero and one. Raw counts use
+    # their observed maximum so the color scale covers this panel's frame counts.
+    maximum = 1 if normalize else max(1, counts.max())
+    return axis.imshow(
+        values, origin="lower", extent=[edges[0], edges[-1], edges[0], edges[-1]],
+        cmap="magma", vmin=0, vmax=maximum, interpolation="nearest",
+    )
+
+
+def confusion_grid(results, recording, setups, folds=(1, 2, 3, 4, 5), normalize=True):
+    chosen = [select_folds(results, recording, setup, folds) for setup in setups]
+    description = sample_description([result for fits in chosen for result in fits])
+
+    # Use all retained test positions to set the display range, even when the plot
+    # shows just one fold. This keeps its physical position scale consistent.
+    full_recording = [result for result in results if result.recording == recording]
+    lower = min(result.measured.min() for result in full_recording)
+    upper = max(result.measured.max() for result in full_recording)
+
+    # Lay out panels in the same order as the supplied setups.
+    columns = min(4, len(setups))
+    rows = ceil(len(setups) / columns)
+    figure, axes = plt.subplots(
+        rows, columns, squeeze=False, figsize=(3.8 * columns, 3.3 * rows), layout="constrained",
+    )
+
+    # axes.flat lets the same loop fill a single row or a grid of subplot rows.
+    for axis, setup, fits in zip(axes.flat, setups, chosen):
+        edges = np.linspace(lower, upper, setup.bins + 1)
+        image = draw_confusion(axis, fits, edges, normalize)
+        axis.set_title(setup.label(), fontsize=9)
+        if not normalize:
+            figure.colorbar(image, ax=axis, label="Test examples")
+
+    # Hide unused cells when the number of setups does not fill the final row.
+    for axis in list(axes.flat)[len(setups):]:
+        axis.set_visible(False)
+
+    # Proportions share one scale. Raw counts get their own scale in each panel.
+    if normalize:
+        figure.colorbar(
+            image, ax=axes, label="Share of test examples\nin each measured bin", shrink=0.7,
+        )
+
+    figure.supxlabel("Estimated position (cm)")
+    figure.supylabel("Measured position (cm)")
+    figure.suptitle(f"{recording} · test folds {list(folds)} · MAP\n{description}", fontsize=11)
+    return figure
+
+
+def confusion_matrix(results, recording, setup, folds=(1, 2, 3, 4, 5), normalize=True):
+    """Plot one setup's test predictions, pooled across the requested folds."""
+    folds = tuple(folds)
+    fits = select_folds(results, recording, setup, folds)
+
+    # Use the full recording's position range even when showing one fold.
+    recording_fits = [fit for fit in results if fit.recording == recording]
+    lower = min(fit.measured.min() for fit in recording_fits)
+    upper = max(fit.measured.max() for fit in recording_fits)
+    edges = np.linspace(lower, upper, setup.bins + 1)
+
+    if set(folds) == {1, 2, 3, 4, 5}:
+        fold_label = "all folds"
+    elif len(folds) == 1:
+        fold_label = f"fold {folds[0]}"
+    else:
+        fold_label = "folds " + ", ".join(str(number) for number in folds)
+
+    history = "Current only"
+    if setup.history:
+        history = " + ".join(f"{seconds:g} s" for seconds in setup.history)
+
+    figure, axis = plt.subplots(figsize=(6, 5), layout="constrained")
+    heatmap = draw_confusion(axis, fits, edges, normalize)
+    axis.set(
+        xlabel="Estimated position (cm)",
+        ylabel="Measured position (cm)",
+        title=(
+            f"{recording}\n"
+            f"Measured vs. estimated bins ({fold_label}, MAP)\n"
+            f"{setup.bins} bins · {history} · Weight decay {setup.weight_decay:g}"
+        ),
+    )
+
+    label = "Share of test frames in each row" if normalize else "Number of test frames"
+    figure.colorbar(heatmap, ax=axis, label=label)
+    return figure
+
+
+def plot_trial_errors(results, recording, setup, threshold_cm=50):
+    """Show how often the absolute position error exceeds a threshold in each test trial."""
+    fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+    trial_ids = []
+    error_percentages = []
+    fold_ranges = []
+
+    # The folds are consecutive blocks of trials. Within a fit, the test
+    # frames are already in time order, so first appearances order the trials.
+    for fit in sorted(fits, key=lambda fit: fit.fold):
+        first_trial = len(trial_ids) + 1
+        labels, first_frames = np.unique(fit.trials, return_index=True)
+        frame_errors = fit.errors
+
+        for trial in labels[np.argsort(first_frames)]:
+            trial_errors = frame_errors[fit.trials == trial]
+            trial_ids.append(trial)
+            error_percentages.append(100 * np.mean(trial_errors > threshold_cm))
+
+        fold_ranges.append((fit.fold, first_trial, len(trial_ids)))
+
+    # Give every trial equal space on the axis, even if some trial IDs were skipped.
+    trial_numbers = np.arange(1, len(trial_ids) + 1)
+    figure, axis = plt.subplots(figsize=(11, 4), layout="constrained")
+    for fold, first_trial, last_trial in fold_ranges:
+        if first_trial > 1:
+            axis.axvline(first_trial - 0.5, color="0.75", linewidth=1)
+        center = (first_trial + last_trial) / 2
+        axis.text(center, 1.02, f"Fold {fold}", transform=axis.get_xaxis_transform(),
+                  ha="center", va="bottom", fontsize=9, color="0.3")
+
+    axis.scatter(trial_numbers, error_percentages, s=15, color="#256e9b", clip_on=False, zorder=3)
+    tick_step = max(1, ceil(len(trial_ids) / 12))
+    axis.set_xticks(trial_numbers[::tick_step], [f"{trial:g}" for trial in trial_ids[::tick_step]])
+    axis.set_yticks(np.arange(0, 101, 20))
+    axis.set(
+        xlim=(0.5, len(trial_ids) + 0.5), ylim=(0, 100),
+        xlabel="Trial ID (in recording order)",
+        ylabel=f"Test frames with error > {threshold_cm:g} cm (%)",
+    )
+    axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
+    axis.grid(axis="y", alpha=0.25)
+    return figure
+
+
+def setup_table(results, recording, setups):
+    """Summarize absolute error across all test examples for each exact setup."""
+    rows = []
+    for setup in setups:
+        fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+        # Pool example errors before calculating statistics. Folds with more examples
+        # contribute more to this table.
+        errors = np.concatenate([result.errors for result in fits])
+        rows.append([
+            setup.bins, str(setup.history), setup.weight_decay, len(errors),
+            f"{np.mean(errors):.2f}", f"{np.median(errors):.2f}",
+            f"{np.std(errors):.2f}", f"{np.percentile(errors, 95):.2f}",
+        ])
+
+    # The figure contains a table, so the usual plot axes are unnecessary.
+    figure, axis = plt.subplots(figsize=(10, max(2, 0.4 * len(rows) + 1.1)), layout="constrained")
+    axis.axis("off")
+    table = axis.table(
+        cellText=rows, colLabels=["Bins", "History (s)", "Weight decay", "Test examples",
+                                 "Mean (cm)", "Median (cm)", "SD (cm)", "95th percentile (cm)"],
+        loc="center", cellLoc="center",
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1, 1.5)
+    selected = [result for result in results if result.recording == recording and result.setup in setups]
+    axis.set_title(f"{recording} · absolute error across test examples\n{sample_description(selected)}")
+    return figure
+
+
+def annotate_errors(axis, image, errors):
+    """Write error values in a colour that stays legible on each cell."""
+    for (row, column), error in np.ndenumerate(errors):
+        red, green, blue, _ = image.cmap(image.norm(error))
+        brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        color = "white" if brightness < 0.52 else "black"
+        axis.text(column, row, f"{error:.2f}", ha="center", va="center", color=color)
+
+
+def plot_development_ranking(ranking):
+    """Plot each ranked setup's pooled test median for each development recording."""
+    if not ranking:
+        raise ValueError("Supply at least one ranked setup to plot.")
+
+    errors = np.array([[row[name] for name in development_recordings] for row in ranking])
+    setups = [row["setup"] for row in ranking]
+    settings = {
+        (setup.bins, setup.weight_decay, setup.learning_rate, setup.spatial_strength)
+        for setup in setups
+    }
+
+    # In a history sweep, put the shared settings above the plot so the row
+    # labels can show just the part that changes.
+    title = "Combined test error medians"
+    row_heading = "Setup"
+    if len(settings) == 1:
+        bins, decay, rate, strength = next(iter(settings))
+        shared = [f"{bins} bins", f"weight decay {decay:g}"]
+        if rate is not None:
+            shared.append(f"learning rate {rate:g}")
+        if strength is not None:
+            shared.append(f"spatial strength {strength:g}")
+        title += "\n" + " · ".join(shared)
+        row_heading = "History windows"
+        row_labels = [
+            " + ".join(f"{seconds:g} s" for seconds in setup.history) or "Current only"
+            for setup in setups
+        ]
+    else:
+        row_labels = [setup.label().replace(" · learning rate", "\nlearning rate") for setup in setups]
+
+    figure, axis = plt.subplots(figsize=(10, max(3, 1.7 + 0.45 * len(setups))), layout="constrained")
+    # Give the lower errors more colour resolution when a setup has a large error.
+    scale = PowerNorm(gamma=0.5, vmin=0, vmax=max(1, errors.max()))
+    image = axis.imshow(errors, cmap="viridis", norm=scale, aspect="auto", interpolation="nearest")
+    annotate_errors(axis, image, errors)
+
+    recording_labels = [name.replace("_", "\n", 1) for name in development_recordings]
+    axis.set_xticks(np.arange(len(recording_labels)), recording_labels, fontsize=9)
+    axis.set_yticks(np.arange(len(row_labels)), row_labels, fontsize=9)
+    axis.set_ylabel(row_heading)
+    axis.set_title(title, pad=12)
+    axis.set_xticks(np.arange(len(recording_labels) + 1) - 0.5, minor=True)
+    axis.set_yticks(np.arange(len(row_labels) + 1) - 0.5, minor=True)
+    axis.grid(which="minor", color="white", linewidth=0.8)
+    axis.tick_params(which="both", length=0, pad=6)
+    figure.colorbar(image, ax=axis, label="Median absolute test error (cm)")
+    return figure
+
+
+def recording_overview(results, names, setup, statistic="mean", *, sample="test"):
+    """Show one error statistic per recording and fold for training or test frames."""
+    if sample not in ("training", "test"):
+        raise ValueError("Choose 'training' or 'test' for sample.")
+
+    # Choose which statistic to apply to the frame errors within each fold.
+    statistics = {"mean": np.mean, "median": np.median, "std": np.std}
+    calculate = statistics[statistic]
+    errors = np.empty((len(names), 5))
+
+    # Build one row per recording and one column per test fold.
+    for row, name in enumerate(names):
+        for column, fold in enumerate(range(1, 6)):
+            result, = select_folds(results, name, setup, (fold,))
+            frame_errors = result.errors
+            if sample == "training":
+                frame_errors = result.training_errors
+                if frame_errors is None:
+                    raise ValueError("Set score_training=True when training to plot training errors.")
+            errors[row, column] = calculate(frame_errors)
+
+    figure, axis = plt.subplots(figsize=(9, max(3, len(names) * 0.5)), layout="constrained")
+    image = axis.imshow(errors, cmap="viridis", aspect="auto")
+
+    annotate_errors(axis, image, errors)
+
+    axis.set_yticks(range(len(names)), names)
+    axis.set_xticks(range(5), range(1, 6))
+    axis.set_xlabel("Test fold" if sample == "test" else "Fold (training frames)")
+    selected = [result for result in results if result.recording in names and result.setup == setup]
+    title = f"{statistic.capitalize()} absolute error"
+    if sample == "training":
+        title = f"Training · {title}"
+    axis.set_title(
+        f"{title} - {setup.label()}",
+        fontsize=10,
+    )
+    figure.colorbar(image, ax=axis, label=f"{statistic.capitalize()} error (cm)")
+    return figure

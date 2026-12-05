@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; color: #253247; background: #f6f8fa; font: 14px system-ui, sans-serif; }
+.viewer { max-width: 1280px; padding: 16px; margin: auto; }
+h2 { font-size: 19px; margin: 0 0 5px; }
+p { margin: 5px 0 12px; color: #586477; font-size: 12px; line-height: 1.5; }
+button, select, input { font: inherit; }
+button, select, input[type=search] { border: 1px solid #ccd3dd; border-radius: 5px; background: white; padding: 7px 10px; }
+button { cursor: pointer; }
+button.primary { background: #254e79; color: white; border-color: #254e79; min-width: 72px; }
+.controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+.controls label { display: flex; align-items: center; gap: 6px; }
+#timeline { flex: 1; min-width: 150px; accent-color: #254e79; }
+#clock { font-variant-numeric: tabular-nums; min-width: 180px; }
+.card { background: white; border: 1px solid #dce1e8; border-radius: 7px; padding: 12px; margin-bottom: 12px; }
+#track { display: block; width: 100%; height: 90px; }
+.layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; }
+#search { width: 100%; }
+#neuronList { height: 240px; overflow: auto; margin-top: 8px; }
+.neuron { display: flex; gap: 7px; align-items: center; padding: 5px 2px; cursor: pointer; font-size: 12px; }
+.neuron small { margin-left: auto; color: #697487; }
+#selectionStatus { min-height: 30px; margin: 8px 0 0; }
+#details { display: block; width: 100%; }
+.populationControls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.populationControls strong { margin-right: auto; font-size: 14px; }
+#populationScroll { height: 235px; overflow-y: auto; position: relative; background: #f1f3f6; }
+#populationLayer { position: relative; width: 100%; }
+#population, #populationOverlay { position: absolute; left: 0; top: 0; width: 100%; }
+#populationOverlay { cursor: crosshair; }
+#hover { min-height: 21px; padding: 6px 0; font-size: 12px; color: #44556c; }
+#colorScale { width: 160px; height: 10px; border-radius: 2px; vertical-align: middle; }
+#scaleText { margin-left: 6px; font-size: 12px; }
+@media (max-width: 700px) {
+    .layout { grid-template-columns: 170px minmax(0, 1fr); }
+    .viewer { padding: 8px; }
+}
+</style>
+</head>
+<body>
+<div class="viewer">
+<h2 id="heading"></h2>
+<p id="scope"></p>
+<div class="controls">
+    <button id="play" class="primary">Play</button>
+    <label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select>×</label>
+    <input id="timeline" type="range" min="0" step="1" value="0" aria-label="Recording time">
+    <span id="clock"></span>
+    <label><input id="loop" type="checkbox" checked>Loop</label>
+</div>
+<div class="card"><canvas id="track"></canvas></div>
+<div class="layout">
+    <div class="card">
+        <strong>Choose neurons</strong>
+        <p>Search IDs or peak positions. Select up to six.</p>
+        <input id="search" type="search" placeholder="ID or peak position" aria-label="Search neurons">
+        <div id="neuronList"></div>
+        <p id="selectionStatus"></p>
+        <button id="clear">Clear selection</button>
+    </div>
+    <div class="card">
+        <div class="populationControls">
+            <strong>Selected neurons</strong>
+            <label>Scale <select id="scale"><option value="shared">Shared activity scale</option><option value="relative">Each neuron's own peak</option></select></label>
+        </div>
+        <canvas id="details"></canvas>
+        <p id="detailCaption"></p>
+    </div>
+</div>
+<div class="card">
+    <div class="populationControls">
+        <strong id="populationHeading"></strong>
+        <select id="populationMode" aria-label="Population view"><option value="time">Activity over time</option><option value="position">Activity by position</option></select>
+        <select id="sort" aria-label="Neuron order"><option value="position">Order by peak position</option><option value="id">File order</option></select>
+    </div>
+    <p>Every neuron has a row. Scroll to browse, hover for its ID and value, or click a row to select it. Outlined rows are selected.</p>
+    <div id="populationScroll"><div id="populationLayer">
+        <canvas id="population"></canvas><canvas id="populationOverlay"></canvas>
+    </div></div>
+    <div id="hover"></div>
+    <canvas id="colorScale" width="256" height="12"></canvas><span id="scaleText"></span>
+</div>
+</div>
+<script>
+const data = __VIEWER_DATA__;
+
+// Binary arrays keep the output smaller than a large table of decimal strings.
+function decode(encoded) {
+    const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+    return new Float32Array(bytes.buffer);
+}
+const activity = decode(data.activity);
+const profiles = decode(data.profiles);
+const positions = decode(data.positions);
+const trials = decode(data.trials);
+const activityPeaks = decode(data.activityPeaks);
+const profilePeaks = decode(data.profilePeaks);
+const peakPositions = decode(data.peakPositions);
+const allNeurons = Array.from({length: data.neurons}, (_, index) => index);
+const colors = ["#377bb5", "#d47b24", "#35956a", "#a266ba", "#cb5265", "#817126"];
+const elements = {};
+for (const id of ["heading","scope","timeline","clock","play","speed","loop","track","details",
+    "search","neuronList","selectionStatus","clear","scale","detailCaption","populationHeading",
+    "populationMode","sort","populationScroll","populationLayer","population","populationOverlay",
+    "hover","colorScale","scaleText"]) {
+    elements[id] = document.getElementById(id);
+}
+let selected = [...data.selected];
+let currentTime = data.start;
+let playing = false;
+let lastTick = null;
+let order = [...allNeurons];
+const rowHeight = 3;
+const globalActivityPeak = Math.max(0.000001, ...activityPeaks);
+const globalProfilePeak = Math.max(0.000001, ...profilePeaks);
+const relativeScale = () => elements.scale.value === "relative";
+const currentIndex = () => Math.max(0, Math.min(data.samples - 1, Math.floor((currentTime - data.start) * data.sampleHz)));
+const atTime = index => data.start + index / data.sampleHz;
+
+elements.heading.textContent = data.name + " · neural activity viewer";
+elements.scope.textContent = "Loaded interval " + data.start.toFixed(1) + "–" + data.stop.toFixed(1)
+    + " s · " + data.neurons + " neurons · " + data.sampleHz + " displayed samples/s · reference profiles from " + data.referenceName.toLowerCase()
+    + ". Use time_range in the notebook call to load a different interval.";
+elements.timeline.max = data.samples - 1;
+elements.populationHeading.textContent = "Population overview · all " + data.neurons + " neurons";
+elements.detailCaption.textContent = "Symbolic circles and traces use a trailing " + data.smoothing
+    + " s activity mean, reset at imaging gaps. Position profiles use " + data.bins
+    + " bins. Reference profiles give each trial equal weight.";
+
+// Canvas coordinates use display pixels. Increasing backing resolution keeps text crisp.
+function prepareCanvas(canvas, height) {
+    const width = Math.max(240, canvas.clientWidth);
+    const ratio = window.devicePixelRatio || 1;
+    canvas.style.height = height + "px";
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext("2d");
+    context.scale(ratio, ratio);
+    context.font = "12px system-ui";
+    return {context, width, height};
+}
+function axis(context, x, y, width, height, maximum, start, stop) {
+    context.strokeStyle = "#dce2e9";
+    context.lineWidth = 1;
+    context.strokeRect(x, y, width, height);
+    context.fillStyle = "#6a7485";
+    context.font = "10px system-ui";
+    context.fillText(maximum.toPrecision(2), x + 3, y + 11);
+    context.fillText(start.toFixed(0), x, y + height + 13);
+    context.textAlign = "right";
+    context.fillText(stop.toFixed(0), x + width, y + height + 13);
+    context.textAlign = "left";
+}
+function line(context, values, maximum, x, y, width, height, color, coordinates) {
+    context.strokeStyle = color;
+    context.lineWidth = 1.5;
+    context.beginPath();
+    let penDown = false;
+    for (let index = 0; index < values.length; index++) {
+        const value = values[index];
+        if (!Number.isFinite(value)) {
+            // Start a new line after a gap so the plot shows no invented activity.
+            penDown = false;
+            continue;
+        }
+        const px = x + width * coordinates[index];
+        const py = y + height * (1 - Math.max(0, value) / maximum);
+        if (penDown) context.lineTo(px, py);
+        else context.moveTo(px, py);
+        penDown = true;
+    }
+    context.stroke();
+}
+
+function strokeLine(context, startX, startY, endX, endY) {
+    context.beginPath();
+    context.moveTo(startX, startY);
+    context.lineTo(endX, endY);
+    context.stroke();
+}
+
+function renderTrack(index, valid) {
+    const {context: track, width} = prepareCanvas(elements.track, 90);
+    const left = 30;
+    const right = width - 30;
+    const trackX = position => left + (position - data.trackStart) / (data.trackEnd - data.trackStart) * (right - left);
+    track.strokeStyle = "#c8d0db";
+    track.lineWidth = 8;
+    strokeLine(track, left, 45, right, 45);
+    selected.forEach((neuron, number) => {
+        const x = trackX(peakPositions[neuron]);
+        track.strokeStyle = colors[number];
+        track.lineWidth = 2;
+        strokeLine(track, x, 28, x, 62);
+    });
+    track.fillStyle = "#47566e";
+    track.fillText(data.trackStart.toFixed(0) + " cm", left, 82);
+    track.textAlign = "right";
+    track.fillText(data.trackEnd.toFixed(0) + " cm", right, 82);
+    track.textAlign = "left";
+    if (valid) {
+        track.fillStyle = "#253247";
+        track.beginPath();
+        track.arc(trackX(positions[index]), 45, 8, 0, Math.PI * 2);
+        track.fill();
+        track.fillText("Position " + positions[index].toFixed(0) + " cm", left, 16);
+    } else {
+        track.fillText("Gap in imaging — no recorded position or activity", left, 16);
+    }
+    elements.clock.textContent = currentTime.toFixed(1) + " s · " + (valid ? "trial " + trials[index].toFixed(0) : "imaging gap");
+}
+
+function renderDetails() {
+    const index = currentIndex();
+    const valid = Number.isFinite(positions[index]);
+    renderTrack(index, valid);
+
+    const canvas = prepareCanvas(elements.details, Math.max(105, selected.length * 112 + 25));
+    const context = canvas.context;
+    if (!selected.length) {
+        context.fillStyle = "#627086";
+        context.fillText("Select neurons from the list or population overview.", 15, 48);
+        return;
+    }
+    const gutter = 10;
+    const labelWidth = 83;
+    const plotWidth = (canvas.width - labelWidth - gutter * 3) / 2;
+    const profileX = labelWidth + gutter;
+    const traceX = profileX + plotWidth + gutter;
+    context.fillStyle = "#53627a";
+    context.fillText("Mean activity by position (cm)", profileX, 13);
+    context.fillText("Recent activity (seconds)", traceX, 13);
+    const traceStart = Math.max(data.start, currentTime - 7);
+    const traceStop = Math.min(data.stop, Math.max(data.start + 8, currentTime + 1));
+    const first = Math.max(0, Math.floor((traceStart - data.start) * data.sampleHz));
+    const afterLast = Math.min(data.samples, Math.ceil((traceStop - data.start) * data.sampleHz));
+    selected.forEach((neuron, number) => {
+        const top = 28 + number * 112;
+        const value = valid ? activity[index * data.neurons + neuron] : 0;
+        const activityMaximum = relativeScale() ? Math.max(0.000001, activityPeaks[neuron]) : globalActivityPeak;
+        const profileMaximum = relativeScale() ? Math.max(0.000001, profilePeaks[neuron]) : globalProfilePeak;
+        const strength = Math.max(0, Math.min(1, value / activityMaximum));
+        context.fillStyle = colors[number];
+        context.globalAlpha = 0.12 + strength * 0.88;
+        context.beginPath();
+        context.arc(35, top + 39, 16, 0, Math.PI * 2);
+        context.fill();
+        context.globalAlpha = 1;
+        context.fillStyle = "#253247";
+        context.font = "11px system-ui";
+        context.fillText("ID " + data.ids[neuron], 5, top + 9);
+        context.fillText(Number.isFinite(value) && valid ? value.toPrecision(2) : "gap", 5, top + 79);
+        const profile = Array.from({length: data.bins}, (_, bin) => profiles[bin * data.neurons + neuron]);
+        const trace = Array.from({length: afterLast - first}, (_, offset) => {
+            const sample = first + offset;
+            return sample <= index ? activity[sample * data.neurons + neuron] : NaN;
+        });
+        axis(context, profileX, top, plotWidth, 76, profileMaximum, data.trackStart, data.trackEnd);
+        axis(context, traceX, top, plotWidth, 76, activityMaximum, traceStart, traceStop);
+        const profileCoordinates = profile.map((_, bin) => (bin + 0.5) / data.bins);
+        const traceCoordinates = trace.map((_, offset) => (atTime(first + offset) - traceStart) / (traceStop - traceStart));
+        line(context, profile, profileMaximum, profileX, top, plotWidth, 76, colors[number], profileCoordinates);
+        line(context, trace, activityMaximum, traceX, top, plotWidth, 76, colors[number], traceCoordinates);
+        context.strokeStyle = "#8794a8";
+        context.lineWidth = 1;
+        if (valid) {
+            const px = profileX + (positions[index] - data.trackStart) / (data.trackEnd - data.trackStart) * plotWidth;
+            strokeLine(context, px, top, px, top + 76);
+        }
+        const cursor = traceX + (currentTime - traceStart) / (traceStop - traceStart) * plotWidth;
+        strokeLine(context, cursor, top, cursor, top + 76);
+    });
+}
+
+function refreshList(message = "") {
+    const query = elements.search.value.trim().toLowerCase();
+    elements.neuronList.replaceChildren();
+    for (const neuron of order) {
+        const id = data.ids[neuron];
+        const position = peakPositions[neuron].toFixed(0);
+        if (query && !id.toLowerCase().includes(query) && !position.includes(query)) continue;
+        const label = document.createElement("label");
+        label.className = "neuron";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = selected.includes(neuron);
+        checkbox.addEventListener("change", () => toggleNeuron(neuron));
+        const text = document.createElement("span");
+        text.textContent = "ID " + id;
+        const peak = document.createElement("small");
+        peak.textContent = position + " cm";
+        label.append(checkbox, text, peak);
+        elements.neuronList.append(label);
+    }
+    elements.selectionStatus.textContent = message || selected.length + " of 6 selected";
+}
+function toggleNeuron(neuron) {
+    let message = "";
+    if (selected.includes(neuron)) selected = selected.filter(index => index !== neuron);
+    else if (selected.length < 6) selected.push(neuron);
+    else message = "Six selected. Remove one to add another.";
+    refreshList(message);
+    renderDetails();
+    drawOverlay();
+}
+
+function renderPopulation() {
+    order = [...allNeurons];
+    if (elements.sort.value === "position") order.sort((a, b) => peakPositions[a] - peakPositions[b]);
+    const timeMode = elements.populationMode.value === "time";
+    const columns = timeMode ? data.samples : data.bins;
+    const values = timeMode ? activity : profiles;
+    const peaks = timeMode ? activityPeaks : profilePeaks;
+    const globalPeak = timeMode ? globalActivityPeak : globalProfilePeak;
+    const image = new ImageData(columns, data.neurons);
+    for (let row = 0; row < order.length; row++) {
+        const neuron = order[row];
+        const divisor = relativeScale() ? Math.max(peaks[neuron], 0.000001) : globalPeak;
+        for (let column = 0; column < columns; column++) {
+            const value = values[column * data.neurons + neuron];
+            const level = Math.round(Math.max(0, Math.min(1, value / divisor)) * 255);
+            const color = Number.isFinite(value) ? data.colors[level] : [220, 224, 230];
+            const offset = (row * columns + column) * 4;
+            image.data.set([...color, 255], offset);
+        }
+    }
+    const buffer = document.createElement("canvas");
+    buffer.width = columns; buffer.height = data.neurons;
+    buffer.getContext("2d").putImageData(image, 0, 0);
+    const height = data.neurons * rowHeight;
+    elements.populationLayer.style.height = height + "px";
+    const canvas = prepareCanvas(elements.population, height);
+    prepareCanvas(elements.populationOverlay, height);
+    canvas.context.imageSmoothingEnabled = false;
+    canvas.context.drawImage(buffer, 0, 0, canvas.width, height);
+    const colorContext = elements.colorScale.getContext("2d");
+    data.colors.forEach((color, index) => {
+        colorContext.fillStyle = "rgb(" + color.join(",") + ")";
+        colorContext.fillRect(index, 0, 1, 12);
+    });
+    elements.scaleText.textContent = relativeScale()
+        ? "0 → 1 of each neuron's own peak"
+        : "0 → " + globalPeak.toPrecision(3) + " mean loaded activity";
+    refreshList();
+    drawOverlay();
+}
+function drawOverlay() {
+    const canvas = elements.populationOverlay;
+    const context = canvas.getContext("2d");
+    const width = canvas.clientWidth;
+    const height = data.neurons * rowHeight;
+    context.clearRect(0, 0, width, height);
+    context.strokeStyle = "#7fcaff";
+    context.lineWidth = 1;
+    for (const neuron of selected) {
+        const row = order.indexOf(neuron);
+        context.strokeRect(0.5, row * rowHeight + 0.5, width - 1, rowHeight - 1);
+    }
+    const index = currentIndex();
+    const timeMode = elements.populationMode.value === "time";
+    const fraction = timeMode
+        ? (currentTime - data.start) / (data.stop - data.start)
+        : (positions[index] - data.trackStart) / (data.trackEnd - data.trackStart);
+    if (Number.isFinite(fraction)) {
+        context.strokeStyle = "#60d5ff";
+        const x = fraction * width;
+        strokeLine(context, x, 0, x, height);
+    }
+}
+
+function populationRow(y, rectangle) {
+    const row = Math.floor((y - rectangle.top) / rowHeight);
+    return Math.min(data.neurons - 1, Math.max(0, row));
+}
+
+elements.populationOverlay.addEventListener("mousemove", event => {
+    const rectangle = elements.populationOverlay.getBoundingClientRect();
+    const row = populationRow(event.clientY, rectangle);
+    const neuron = order[row];
+    const fraction = Math.max(0, Math.min(0.999999, (event.clientX - rectangle.left) / rectangle.width));
+    const timeMode = elements.populationMode.value === "time";
+    const column = Math.floor(fraction * (timeMode ? data.samples : data.bins));
+    const value = (timeMode ? activity : profiles)[column * data.neurons + neuron];
+    const coordinate = timeMode
+        ? (data.start + column / data.sampleHz).toFixed(1) + " s"
+        : (data.trackStart + (column + 0.5) / data.bins * (data.trackEnd - data.trackStart)).toFixed(0) + " cm";
+    elements.hover.textContent = "ID " + data.ids[neuron] + " · " + coordinate
+        + " · activity " + (Number.isFinite(value) ? value.toPrecision(3) : "unavailable")
+        + " · reference peak near " + peakPositions[neuron].toFixed(0) + " cm";
+});
+elements.populationOverlay.addEventListener("click", event => {
+    const rectangle = elements.populationOverlay.getBoundingClientRect();
+    const row = populationRow(event.clientY, rectangle);
+    toggleNeuron(order[row]);
+});
+
+function refreshTime() {
+    elements.timeline.value = currentIndex();
+    renderDetails();
+    drawOverlay();
+}
+elements.play.addEventListener("click", () => {
+    playing = !playing;
+    if (playing && currentTime >= data.stop - 1 / data.sampleHz) currentTime = data.start;
+    elements.play.textContent = playing ? "Pause" : "Play";
+    lastTick = null;
+});
+elements.timeline.addEventListener("input", () => {
+    currentTime = atTime(Number(elements.timeline.value));
+    refreshTime();
+});
+elements.search.addEventListener("input", () => refreshList());
+elements.clear.addEventListener("click", () => { selected = []; refreshList(); refreshTime(); });
+elements.scale.addEventListener("change", () => { renderPopulation(); renderDetails(); });
+elements.sort.addEventListener("change", renderPopulation);
+elements.populationMode.addEventListener("change", renderPopulation);
+window.addEventListener("resize", () => { renderPopulation(); renderDetails(); });
+
+// Playback changes recording time according to real elapsed browser time.
+let lastDrawn = -1;
+function tick(timestamp) {
+    if (playing) {
+        if (lastTick !== null) currentTime += (timestamp - lastTick) / 1000 * Number(elements.speed.value);
+        lastTick = timestamp;
+        if (currentTime >= data.stop) {
+            if (elements.loop.checked) currentTime = data.start;
+            else { currentTime = atTime(data.samples - 1); playing = false; elements.play.textContent = "Play"; }
+        }
+        if (currentIndex() !== lastDrawn) { lastDrawn = currentIndex(); refreshTime(); }
+    }
+    requestAnimationFrame(tick);
+}
+renderPopulation();
+refreshTime();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

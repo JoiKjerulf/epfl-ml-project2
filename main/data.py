@@ -32,7 +32,22 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     # Convert CSV text into numerical arrays so we can calculate with whole columns.
     times = np.array([float(row["imaging_frames_times"]) for row in rows])
     positions = np.array([float(row["position"]) for row in rows])
-    trials = np.array([float(row["trials"]) for row in rows])
+    # trials = np.array([float(row["trials"]) for row in rows])
+
+    # The held out recordings start with empty trials so we need to exclude them
+    trial_labels = [row["trials"].strip() for row in rows]
+    first_trial_row = next(
+        (index for index, label in enumerate(trial_labels) if label),
+        len(rows),
+    )
+    if first_trial_row == len(rows):
+        raise ValueError(f"{name}: no labelled trials.")
+
+    trials = np.full(len(rows), -1.0)
+    trials[first_trial_row:] = [
+        float(label) for label in trial_labels[first_trial_row:]
+    ]
+
 
     # Normalize the spelling before converting the exported reward flags to booleans.
     flags = [row["reward_zones"].strip().lower() for row in rows]
@@ -57,6 +72,8 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     # The first frame starts a segment. A gap longer than three median intervals
     # starts another one. Each pair of segment edges marks a start and stop row.
     starts_segment = np.r_[True, intervals > 3 * np.median(intervals)]
+    starts_segment[first_trial_row] = True
+
 
     # Splitting by whole trials is safe only if history also stops at trial boundaries.
     if np.any((trials[1:] != trials[:-1]) & ~starts_segment[1:]):
@@ -70,6 +87,9 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     keep = (positions >= positions.min() + trim) & (positions <= positions.max() - trim)
     # & combines both conditions and ~ reverses the reward flag. flatnonzero
     # returns the row indices where the combined condition is True.
+
+
+    keep[:first_trial_row] = False
     target_rows = np.flatnonzero(keep & ~reward_zones)
 
     return Recording(

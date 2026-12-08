@@ -1,0 +1,16 @@
+[
+  {
+    "score": 4.1958540654189775,
+    "setup": {
+      "bins": 100,
+      "history": [
+        0.2,
+        0.5,
+        1.0
+      ],
+      "weight_decay": 0,
+      "learning_rate": 0.001,
+      "spatial_strength": 2.0
+    }
+  }
+]

@@ -120,8 +120,9 @@ def confusion_matrix(results, recording, setup, folds=(1, 2, 3, 4, 5), normalize
         ylabel="Measured position (cm)",
         title=(
             f"{recording}\n"
-            f"Measured vs. estimated bins ({fold_label}, MAP)\n"
-            f"{setup.bins} bins · {history} · Weight decay {setup.weight_decay:g}"
+            f"Measured vs. estimated bins ({fold_label})\n"
+            f"{setup.bins} bins · {history}\n"
+            f"Weight decay {setup.weight_decay:g} · Spatial strength {setup.spatial_strength:g}"
         ),
     )
 
@@ -167,7 +168,7 @@ def plot_trial_errors(results, recording, setup, threshold_cm=50):
     axis.set_yticks(np.arange(0, 101, 20))
     axis.set(
         xlim=(0.5, len(trial_ids) + 0.5), ylim=(0, 100),
-        xlabel="Trial ID (in recording order)",
+        xlabel="Trial ID",
         ylabel=f"Test frames with error > {threshold_cm:g} cm (%)",
     )
     axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)

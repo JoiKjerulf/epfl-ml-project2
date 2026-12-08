@@ -97,7 +97,7 @@ def neuron_profiles(
         neuron_id = recording.neuron_ids[column]
         for profile, name, trial_count in zip(profiles, profile_names, trial_counts):
             activity_axis.plot(centers, profile[:, row], label=f"{name} ({trial_count} trials)")
-        activity_axis.set_ylabel(f"Neuron {neuron_id}\nMean activity")
+        activity_axis.set_ylabel(f"Neuron {neuron_id}")
 
         for group, label in enumerate(input_labels):
             line, = weight_axis.plot(centers, weights[:, group, column], label=label)
@@ -119,8 +119,8 @@ def neuron_profiles(
             if position_range is not None:
                 axis.axvspan(*position_range, color="gray", alpha=0.12)
 
-    axes[0, 0].set_title("Where this neuron was active")
-    weight_title = "How its inputs affect the model's bin scores"
+    axes[0, 0].set_title("Mean neuron activity")
+    weight_title = "How the inputs affect the model's bin scores"
     if fold is None:
         weight_title = "Mean weights across folds (band shows fold range)"
     axes[0, 1].set_title(weight_title)
@@ -129,8 +129,8 @@ def neuron_profiles(
     figure.supxlabel("Position along the track (cm)")
     scope = "all five folds" if fold is None else f"fold {fold}"
     figure.suptitle(
-        f"{recording.name} · {scope} · {setup.label()}\n"
-        f"{selection} · model trained on {fits[0].training_samples.lower()}",
+        f"{recording.name} · {scope} · {setup.label()}",
+        # f"{selection} · model trained on {fits[0].training_samples.lower()}",
         fontsize=11,
     )
     return figure
@@ -226,3 +226,192 @@ def neuron_activity_map(
         fontsize=11,
     )
     return figure
+
+
+
+
+# Crazy plot
+
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Arc
+
+from main.helpers import select_folds
+
+
+def average_bin_weights(fits):
+    """Average the fitted weights at matching positions along the track."""
+    fold_centres = [(fit.edges[:-1] + fit.edges[1:]) / 2 for fit in fits]
+
+    # The bins can differ slightly between folds. Make a shared grid
+    # within the range covered by every fold.
+    lower = max(centres[0] for centres in fold_centres)
+    upper = min(centres[-1] for centres in fold_centres)
+    positions = np.linspace(lower, upper, fits[0].setup.bins)
+
+    aligned_weights = []
+    for fit, centres in zip(fits, fold_centres):
+        # PyTorch stores one row per bin. Transpose to get one row per input.
+        weights = fit.model.weight.detach().cpu().numpy().T.astype(float)
+
+        # Give each input's weights a mean of zero across bins.
+        # This subtracts the same number from every bin for that input.
+        weights -= weights.mean(axis=1, keepdims=True)
+
+        aligned_weights.append([
+            np.interp(positions, centres, input_weights)
+            for input_weights in weights
+        ])
+
+    return positions, np.mean(aligned_weights, axis=0)
+
+
+def render_strands(angles, colours, radii, span):
+    """Draw the strands, adding light wherever they overlap."""
+    size = 1770
+    pixels_per_unit = (size - 1) / (2 * span)
+    light = np.zeros((size, size, 3), dtype=np.float32)
+
+    progress = np.linspace(0, 1, 280)
+
+    # Change angle slowly near each ring so the curves join smoothly.
+    angle_progress = 0.5 - 0.5 * np.cos(np.pi * progress)
+
+    for neuron_angles, colour in zip(angles, colours):
+        sections = []
+        for ring in range(len(radii) - 1):
+            radius = radii[ring] + (radii[ring + 1] - radii[ring]) * progress
+            angle_change = neuron_angles[ring + 1] - neuron_angles[ring]
+            theta = neuron_angles[ring] + angle_change * angle_progress
+            sections.append(np.column_stack((
+                radius * np.cos(theta),
+                radius * np.sin(theta),
+            )))
+        curve = np.concatenate(sections)
+
+        # Space the drawing points evenly along the curve so a sharp
+        # bend and a straight section have the same brightness per unit length.
+        lengths = np.linalg.norm(np.diff(curve, axis=0), axis=1)
+        distances = np.r_[0, np.cumsum(lengths)]
+        sample_count = max(2, int(distances[-1] * pixels_per_unit * 1.55))
+        samples = np.linspace(0, distances[-1], sample_count)
+
+        x = (np.interp(samples, distances, curve[:, 0]) + span) * pixels_per_unit
+        y = (span - np.interp(samples, distances, curve[:, 1])) * pixels_per_unit
+
+        # Split each point's light among its four nearest pixels.
+        # This avoids jagged edges when a strand runs diagonally.
+        col, row = x.astype(int), y.astype(int)
+        right, down = x - col, y - row
+        for dx, x_share in ((0, 1 - right), (1, right)):
+            for dy, y_share in ((0, 1 - down), (1, down)):
+                pixel_light = (x_share * y_share)[:, None] * colour
+                np.add.at(light, (row + dy, col + dx), pixel_light)
+
+    # Blur a copy of each colour channel and mix it back in for the glow.
+    fy = np.fft.fftfreq(size)[:, None]
+    fx = np.fft.rfftfreq(size)[None, :]
+    blur = np.exp(-2 * np.pi**2 * 5**2 * (fy**2 + fx**2))
+    for channel in range(3):
+        sharp = light[:, :, channel]
+        glow = np.fft.irfft2(np.fft.rfft2(sharp) * blur, s=sharp.shape)
+        sharp[:] = 0.65 * sharp + 0.82 * np.maximum(glow, 0)
+
+    return light
+
+
+def plot_decoder_strands(results, recording, setup, *, recording_label=None):
+    """Draw one strand per neuron through current activity and three histories."""
+    if len(setup.history) != 3:
+        raise ValueError("This figure uses current activity and three history windows.")
+
+    fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+    positions, weights = average_bin_weights(fits)
+
+    # Inputs come in blocks. First come all neurons' current activities,
+    # then all neurons' averages for each history window in turn.
+    weights_by_input = weights.reshape(4, -1, setup.bins)
+    strongest_bins = weights_by_input.argmax(axis=2)
+    strongest_positions = positions[strongest_bins].T  # One row per neuron.
+
+    # Map position to angle. The gap keeps the two ends of the track apart.
+    track_fraction = (strongest_positions - positions[0]) / np.ptp(positions)
+    start_angle, arc_width = np.deg2rad([-123, 294])
+    angles = start_angle - arc_width * track_fraction
+    radii = (1.0, 0.78, 0.55, 0.32)
+
+    palette = LinearSegmentedColormap.from_list(
+        "strands",
+        ["#ffc079", "#f47876", "#b17cf0", "#647fef", "#53c9de", "#a4efce", "#f2e1a1"],
+    )
+    colours = palette(track_fraction[:, 0])[:, :3]
+
+    span = 1.12
+    light = render_strands(angles, colours, radii, span)
+    background = np.array([0.032, 0.037, 0.069])
+
+    # Let dense bundles brighten gradually towards white.
+    image = background + (1 - background) * (1 - np.exp(-0.27 * light))
+
+    figure = plt.figure(figsize=(9.1, 10.2), facecolor=background)
+    axis = figure.add_axes([0.012, 0.129, 0.976, 0.799])
+    axis.imshow(image, extent=(-span, span, -span, span), interpolation="none")
+    axis.set_axis_off()
+
+    for radius in radii:
+        axis.add_patch(Arc(
+            (0, 0), 2 * radius, 2 * radius, theta1=-57, theta2=237,
+            lw=0.58, color="#bfcae8", alpha=0.25,
+        ))
+
+    # These labels are for the roughly 400 cm track in the original figure.
+    for position in (0, 100, 200, 300, 400):
+        fraction = np.clip((position - positions[0]) / np.ptp(positions), 0, 1)
+        theta = start_angle - arc_width * fraction
+        x, y = np.cos(theta), np.sin(theta)
+        axis.plot(
+            [1.01 * x, 1.027 * x], [1.01 * y, 1.027 * y],
+            color="#b7c3e2", lw=0.7,
+        )
+        label = f"{position} cm" if position in (0, 400) else str(position)
+        axis.text(
+            1.06 * x, 1.06 * y, label,
+            color="#a0abc9", fontsize=8, ha="center", va="center",
+        )
+
+    labels = ["Current activity"] + [f"{seconds:g} s average" for seconds in setup.history]
+    for radius, label in zip(radii, labels):
+        axis.plot(
+            [-0.056, 0.056], [-radius, -radius],
+            color="#64708d", alpha=0.72, lw=0.62,
+        )
+        axis.text(
+            0, -radius - 0.028, label,
+            color="#ecedfb", fontsize=8.2, ha="center", va="top",
+        )
+
+    neuron_count = len(angles)
+    name = recording_label or recording
+    figure.text(
+        0.061, 0.95, "One strand per neuron",
+        fontsize=24, weight="bold", color="#ecedfb",
+    )
+    figure.text(
+        0.063, 0.916, f"{neuron_count} neurons in a fitted position decoder",
+        fontsize=9.9, color="#a0abc9",
+    )
+    figure.text(
+        0.063, 0.071, "Each ring marks the position bin with the largest learned weight for that input.",
+        fontsize=9, color="#ecedfb",
+    )
+    figure.text(
+        0.063, 0.047,
+        f"{name}  |  Weights averaged across five fits  |  Hue marks the current-activity position",
+        fontsize=7.8, color="#a0abc9",
+    )
+
+    return figure
+
+

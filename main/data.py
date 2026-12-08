@@ -1,12 +1,14 @@
 """Load one recording and construct the inputs used to predict position."""
 
 import csv
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, asdict
 from itertools import islice
 from pathlib import Path
 
 import numpy as np
 
+from main.setups import Setup
 
 # The dataclass decorator creates a constructor that stores these named fields.
 @dataclass
@@ -269,3 +271,23 @@ def activity_profile(recording, raw_rows, neuron_columns, edges):
             profiles[bin_number] = np.mean(trial_means, axis=0)
 
     return profiles
+
+
+def save_development_ranking(ranking, path):
+    records = []
+    for rank, row in enumerate(ranking, start=1):
+        record = {**row, "rank": rank, "setup": asdict(row["setup"])}
+        records.append(record)
+
+    Path(path).write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
+
+
+def load_development_ranking(path):
+    ranking = json.loads(Path(path).read_text())
+    for row in ranking:
+        setup_values = row["setup"]
+        setup_values["history"] = tuple(setup_values["history"])
+        row["setup"] = Setup(**setup_values)
+
+    return ranking
+

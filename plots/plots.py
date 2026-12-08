@@ -1,9 +1,11 @@
 """Plot saved results. Each call selects its recording, setup and folds explicitly."""
 
+from dataclasses import replace
 from math import ceil
 
 import matplotlib.pyplot as plt
 from matplotlib.colors import PowerNorm
+from matplotlib.lines import Line2D
 import numpy as np
 
 from main.helpers import select_folds
@@ -265,6 +267,108 @@ def plot_development_ranking(ranking):
     figure.colorbar(image, ax=axis, label="Median absolute test error (cm)")
     return figure
 
+
+
+# yoooo
+
+
+
+def plot_paired_changes(ranking, parameter, *, ax=None):
+    """Plot matched changes from the winning value of one hyperparameter."""
+    titles = {
+        "history": "History windows",
+        "weight_decay": "Weight decay",
+        "learning_rate": "Learning rate",
+        "spatial_strength": "Spatial strength",
+    }
+    if parameter not in titles:
+        raise ValueError(f"Choose a parameter from {tuple(titles)}.")
+    if not ranking:
+        raise ValueError("Supply the full development ranking.")
+
+    reference_value = getattr(ranking[0]["setup"], parameter)
+    scores = {row["setup"]: row["development_score_cm"] for row in ranking}
+
+    changes_by_value = {}
+    for setup, score in scores.items():
+        value = getattr(setup, parameter)
+        if value == reference_value:
+            continue
+
+        # Find the setup with the reference value and the same other settings.
+        reference_setup = replace(setup, **{parameter: reference_value})
+        if reference_setup in scores:
+            change = score - scores[reference_setup]
+            changes_by_value.setdefault(value, []).append(change)
+
+    if not changes_by_value:
+        raise ValueError(f"No matched comparisons for {parameter}.")
+
+    def label(value):
+        if parameter == "history":
+            if not value:
+                return "Current only"
+            return " + ".join(f"{seconds:g}" for seconds in value) + " s"
+        return "Run default" if value is None else f"{value:g}"
+
+    if parameter == "history":
+        values = sorted(changes_by_value, key=lambda windows: (len(windows), windows))
+    else:
+        values = sorted(changes_by_value, key=lambda value: (value is None, value))
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
+
+    lower_error = "C0"
+    higher_error = "C1"
+    no_change = "#8b9499"
+    median_color = "#20343f"
+
+    # Offset the points vertically so overlapping changes are easier to see.
+    random = np.random.default_rng(0)
+    tick_labels = []
+    for row, value in enumerate(values):
+        changes = np.array(changes_by_value[value])
+        median_change = np.median(changes)
+        offsets = random.uniform(-0.18, 0.18, len(changes))
+
+        colors = np.full(len(changes), no_change)
+        colors[changes < 0] = lower_error
+        colors[changes > 0] = higher_error
+
+        ax.scatter(changes, row + offsets, s=18, alpha=0.5, c=colors)
+        ax.scatter(median_change, row, marker="D", s=44, color=median_color, zorder=3)
+
+        # Keep the numbers aligned in a column just to the right of the axes.
+        ax.text(
+            1.02, row, f"{median_change:+.2f}",
+            transform=ax.get_yaxis_transform(), va="center", color=median_color,
+        )
+        tick_labels.append(f"{label(value)}  (n={len(changes)})")
+
+    ax.text(
+        1.02, 1.02, "Median (cm)",
+        transform=ax.transAxes, va="bottom", color=median_color,
+    )
+    ax.axvline(0, color="0.4", linestyle="--", linewidth=1, zorder=1)
+    ax.set_yticks(range(len(values)), tick_labels)
+    ax.set_ylim(len(values) - 0.5, -0.5)
+    ax.set_title(f"{titles[parameter]} · reference {label(reference_value)}")
+    ax.set_xlabel("Change in development score (cm)")
+    ax.grid(axis="x", alpha=0.2)
+    ax.set_axisbelow(True)
+
+    legend_items = [
+        Line2D([], [], marker="o", linestyle="none", color=lower_error, label="Lower error"),
+        Line2D([], [], marker="o", linestyle="none", color=higher_error, label="Higher error"),
+        Line2D([], [], marker="D", linestyle="none", color=median_color, label="Median change"),
+    ]
+    ax.legend(
+        handles=legend_items, loc="upper center", bbox_to_anchor=(0.5, -0.18),
+        ncols=3, frameon=False,
+    )
+
+    return ax
 
 def recording_overview(results, names, setup, statistic="mean", *, sample="test"):
     """Show one error statistic per recording and fold for training or test frames."""

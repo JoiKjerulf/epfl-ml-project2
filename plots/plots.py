@@ -4,7 +4,7 @@ from dataclasses import replace
 from math import ceil
 
 import matplotlib.pyplot as plt
-from matplotlib.colors import PowerNorm
+from matplotlib.colors import ListedColormap, PowerNorm
 from matplotlib.lines import Line2D
 import numpy as np
 
@@ -208,12 +208,12 @@ def setup_table(results, recording, setups):
     return figure
 
 
-def annotate_errors(axis, image, errors):
+def annotate_errors(axis, image, errors, *, brightness_cutoff=0.52):
     """Write error values in a colour that stays legible on each cell."""
     for (row, column), error in np.ndenumerate(errors):
         red, green, blue, _ = image.cmap(image.norm(error))
         brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        color = "white" if brightness < 0.52 else "black"
+        color = "white" if brightness < brightness_cutoff else "black"
         axis.text(column, row, f"{error:.2f}", ha="center", va="center", color=color)
 
 
@@ -392,20 +392,27 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
             errors[row, column] = calculate(frame_errors)
 
     figure, axis = plt.subplots(figsize=(9, max(3, len(names) * 0.5)), layout="constrained")
-    image = axis.imshow(errors, cmap="viridis", aspect="auto")
-
-    annotate_errors(axis, image, errors)
+    # Skip the near-white end of Blues while keeping the data scale linear.
+    blues = plt.get_cmap("viridis")
+    palette = ListedColormap(blues(np.linspace(0, 1, 256)), name="overview_blues")
+    image = axis.imshow(errors, cmap=palette, aspect="auto", interpolation="nearest")
+    annotate_errors(axis, image, errors, brightness_cutoff=0.43)
 
     axis.set_yticks(range(len(names)), names)
-    axis.set_xticks(range(5), range(1, 6))
-    axis.set_xlabel("Test fold" if sample == "test" else "Fold (training frames)")
-    selected = [result for result in results if result.recording in names and result.setup == setup]
-    title = f"{statistic.capitalize()} absolute error"
-    if sample == "training":
-        title = f"Training · {title}"
-    axis.set_title(
-        f"{title} - {setup.label()}",
-        fontsize=10,
-    )
-    figure.colorbar(image, ax=axis, label=f"{statistic.capitalize()} error (cm)")
+    axis.set_xticks(range(5), [f"Fold {fold}" for fold in range(1, 6)])
+    axis.xaxis.tick_top()
+    axis.tick_params(which="both", length=0)
+    axis.spines[:].set_visible(False)
+
+    # Draw thin dividers along the cell boundaries.
+    # axis.set_xticks(np.arange(6) - 0.5, minor=True)
+    # axis.set_yticks(np.arange(len(names) + 1) - 0.5, minor=True)
+    # axis.grid(which="minor", color=figure.get_facecolor(), linewidth=0.8)
+
+    figure.suptitle(f"{statistic.capitalize()} absolute error · {sample.capitalize()}", fontsize=14)
+    figure.supxlabel(setup.label())
+
+    colorbar = figure.colorbar(image, ax=axis, label="Error (cm)")
+    # Label both ends and the intervals between them on the linear scale.
+    colorbar.set_ticks(np.linspace(*image.get_clim(), 5))
     return figure

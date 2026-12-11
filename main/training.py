@@ -30,7 +30,7 @@ def evaluate(model, features, labels, batch_size, *, return_probabilities=True):
         if labels is not None:
             total_loss += F.cross_entropy(scores, labels[rows], reduction="sum").item()
         if return_probabilities:
-            probabilities[rows] = scores.softmax(dim=1).numpy()
+            probabilities[rows] = scores.softmax(dim=1).cpu().numpy()
 
     mean_loss = total_loss / len(features) if labels is not None else None
     return mean_loss, probabilities
@@ -52,6 +52,7 @@ def spatial_smoothness(model):
 def train_one_epoch(model, optimizer, training, labels, training_trials, settings, shuffle):
     """Update the model using each training frame once; return its batch cross-entropy."""
     order = training_order(training_trials, shuffle)
+    order = torch.as_tensor(order, device=training.device)
     training_loss = 0.0
     for first in range(0, len(order), settings.batch_size):
         rows = order[first:first + settings.batch_size]
@@ -114,19 +115,25 @@ def fit_model(training, positions, trials, setup, settings, *, edges=None, valid
     if settings.max_epochs < 1 or settings.patience < 1 or settings.objective_tolerance < 0:
         raise ValueError("Use positive epochs and patience, and a nonnegative objective tolerance.")
 
+    device = settings.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    training = training.to(device)
+
     # Spatial averaging can supply edges from the raw training positions.
     if edges is None:
         edges = position_edges(positions, setup.bins)
-    labels = position_labels(positions, edges)
+    labels = position_labels(positions, edges).to(device)
 
     # A validation checkpoint is used only for the spatial comparison.
     if validation is not None:
         validation_inputs, validation_positions = validation
-        validation_labels = position_labels(validation_positions, edges)
+        validation_inputs = validation_inputs.to(device)
+        validation_labels = position_labels(validation_positions, edges).to(device)
         best_error = float("inf")
 
     # Zero initialization gives every setup the same starting point.
-    model = nn.Linear(training.shape[1], setup.bins)
+    model = nn.Linear(training.shape[1], setup.bins).to(device)
     with torch.no_grad():
         model.weight.zero_()
         model.bias.zero_()
@@ -179,7 +186,8 @@ def fit_model(training, positions, trials, setup, settings, *, edges=None, valid
     else:
         saved_epoch = number
 
-    return model, edges, epochs, saved_epoch, converged
+    # Final predictions and plots use CPU tensors and NumPy arrays.
+    return model.cpu(), edges, epochs, saved_epoch, converged
 
 
 def train(recording, setups, settings, progress=True, *, folds=None, score_training=False):

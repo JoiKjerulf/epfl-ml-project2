@@ -52,6 +52,7 @@ class Settings:
     # Training-only fitting uses this relative objective change to detect stability.
     # A tolerance of 0.001 means a change smaller than 0.1% between epochs.
     objective_tolerance: float = 0.001
+    device: str = "auto"
 
 
 @dataclass

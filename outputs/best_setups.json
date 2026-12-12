@@ -1,5 +1,33 @@
 [
   {
+    "score": 4.104654057234831,
+    "setup": {
+      "bins": 100,
+      "history": [
+        0.2,
+        0.5,
+        1.0
+      ],
+      "weight_decay": 0,
+      "learning_rate": 0.0001,
+      "spatial_strength": 3.5
+    }
+  },
+  {
+    "score": 4.175808082041629,
+    "setup": {
+      "bins": 100,
+      "history": [
+        0.2,
+        0.5,
+        1.0
+      ],
+      "weight_decay": 0,
+      "learning_rate": 0.001,
+      "spatial_strength": 2.0
+    }
+  },
+  {
     "score": 4.175818091562609,
     "setup": {
       "bins": 100,

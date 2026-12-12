@@ -133,6 +133,18 @@ def confusion_matrix(results, recording, setup, folds=(1, 2, 3, 4, 5), normalize
     return figure
 
 
+def trial_error_percentages(fit, threshold_cm):
+    """Return the large-error percentage for each trial in its recorded order."""
+    labels, first_frames = np.unique(fit.trials, return_index=True)
+    trial_ids = labels[np.argsort(first_frames)]
+    errors = fit.errors
+    percentages = [
+        100 * np.mean(errors[fit.trials == trial] > threshold_cm)
+        for trial in trial_ids
+    ]
+    return trial_ids, percentages
+
+
 def plot_trial_errors(results, recording, setup, threshold_cm=50):
     """Show how often the absolute position error exceeds a threshold in each test trial."""
     fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
@@ -144,13 +156,9 @@ def plot_trial_errors(results, recording, setup, threshold_cm=50):
     # frames are already in time order, so first appearances order the trials.
     for fit in sorted(fits, key=lambda fit: fit.fold):
         first_trial = len(trial_ids) + 1
-        labels, first_frames = np.unique(fit.trials, return_index=True)
-        frame_errors = fit.errors
-
-        for trial in labels[np.argsort(first_frames)]:
-            trial_errors = frame_errors[fit.trials == trial]
-            trial_ids.append(trial)
-            error_percentages.append(100 * np.mean(trial_errors > threshold_cm))
+        labels, percentages = trial_error_percentages(fit, threshold_cm)
+        trial_ids.extend(labels)
+        error_percentages.extend(percentages)
 
         fold_ranges.append((fit.fold, first_trial, len(trial_ids)))
 
@@ -175,6 +183,229 @@ def plot_trial_errors(results, recording, setup, threshold_cm=50):
     )
     axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
     axis.grid(axis="y", alpha=0.25)
+    return figure
+
+
+def _recordings_for_mice(results, setup, mouse_groups):
+    """Find the recordings for each requested mouse and setup."""
+    if not mouse_groups or any(not mice for mice in mouse_groups.values()):
+        raise ValueError("Supply at least one mouse per group.")
+    mouse_ids = [mouse for mice in mouse_groups.values() for mouse in mice]
+    if len(set(mouse_ids)) != len(mouse_ids):
+        raise ValueError("List each mouse only once.")
+
+    recordings_by_mouse = {mouse_id: set() for mouse_id in mouse_ids}
+    for fit in results:
+        mouse_id = fit.recording.split("_", 1)[0]
+        if fit.setup == setup and mouse_id in recordings_by_mouse:
+            recordings_by_mouse[mouse_id].add(fit.recording)
+
+    for mouse_id, recordings in recordings_by_mouse.items():
+        if not recordings:
+            raise ValueError(f"No results for {mouse_id} with this setup.")
+
+    return recordings_by_mouse
+
+
+def plot_group_trial_errors(
+    results, setup, mouse_groups, *, threshold_cm=50, session_blocks=10, spread="mice",
+):
+    """Compare group medians with mouse lines, a min-to-max band, or trial dots."""
+    if spread not in ("mice", "range", "dots"):
+        raise ValueError('Choose spread="mice", "range", or "dots".')
+    if session_blocks < 1:
+        raise ValueError("Choose at least one block per recording.")
+    recordings_by_mouse = _recordings_for_mice(results, setup, mouse_groups)
+
+    # First average trial percentages within a block. Then average repeat
+    # recordings within a mouse, so each mouse contributes one curve.
+    group_profiles = {}
+    group_trials = {}
+    for group, mice in mouse_groups.items():
+        profiles = []
+        group_trials[group] = []
+        for mouse_id in mice:
+            recording_profiles = []
+            for recording in sorted(recordings_by_mouse[mouse_id]):
+                fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+                trial_percentages = []
+                for fit in sorted(fits, key=lambda fit: fit.fold):
+                    _, percentages = trial_error_percentages(fit, threshold_cm)
+                    trial_percentages.extend(percentages)
+
+                if len(trial_percentages) < session_blocks:
+                    raise ValueError(f"{recording} has fewer trials than requested blocks.")
+                if spread == "dots":
+                    group_trials[group].append(trial_percentages)
+
+                blocks = np.array_split(trial_percentages, session_blocks)
+                recording_profiles.append([np.mean(block) for block in blocks])
+
+            profiles.append(np.mean(recording_profiles, axis=0))
+        group_profiles[group] = profiles
+
+    # Use the midpoint of each block on an axis running from first to last trial.
+    progress = (np.arange(session_blocks) + 0.5) * 100 / session_blocks
+    figure, axis = plt.subplots(figsize=(7.2, 4), layout="constrained")
+
+    for group, profiles in group_profiles.items():
+        median_profile = np.median(profiles, axis=0)
+        median_line, = axis.plot(
+            progress, median_profile, linewidth=2.5, marker="o", markersize=4,
+            label=f"{group} (n={len(profiles)})", zorder=3,
+        )
+        color = median_line.get_color()
+
+        if spread == "mice":
+            for profile in profiles:
+                axis.plot(progress, profile, color=color, linewidth=1, alpha=0.25, zorder=2)
+        elif spread == "range":
+            # The band spans the lowest and highest mouse values in each block.
+            lower = np.min(profiles, axis=0)
+            upper = np.max(profiles, axis=0)
+            axis.fill_between(progress, lower, upper, color=color, alpha=0.18, linewidth=0)
+        else:
+            # Keep the original trials and align each recording by trial order.
+            for trial_percentages in group_trials[group]:
+                trial_count = len(trial_percentages)
+                trial_progress = (np.arange(trial_count) + 0.5) * 100 / trial_count
+                axis.scatter(
+                    trial_progress, trial_percentages, s=8, color=color,
+                    alpha=0.28, linewidths=0, zorder=2,
+                )
+
+    ylabel = f"Test frames with error > {threshold_cm:g} cm (%)"
+    if spread != "dots":
+        ylabel += "\nMean across trials"
+    axis.set(
+        xlim=(0, 100), ylim=(0, 100),
+        xlabel="Progress through recording (% of trials)",
+        ylabel=ylabel,
+    )
+    axis.set_xticks(np.arange(0, 101, 20))
+    axis.set_axisbelow(True)
+    axis.grid(axis="y", alpha=0.25)
+    axis.legend(loc="upper left", frameon=False)
+    return figure
+
+
+def plot_mouse_error_rates(results, setup, mouse_groups, *, threshold_cm=50):
+    """Plot the percentage of test frames above the error threshold for each mouse."""
+    recordings_by_mouse = _recordings_for_mice(results, setup, mouse_groups)
+    percentages_by_mouse = {}
+
+    for mouse_id, recordings in recordings_by_mouse.items():
+        recording_percentages = []
+        for recording in sorted(recordings):
+            fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+            errors = np.concatenate([fit.errors for fit in fits])
+            recording_percentages.append(100 * np.mean(errors > threshold_cm))
+
+        # Give each recording from this mouse equal weight.
+        percentages_by_mouse[mouse_id] = np.mean(recording_percentages)
+
+    highest_percentage = max(percentages_by_mouse.values())
+    y_limit = min(100, max(5, 1.16 * highest_percentage))
+
+    # Centre the dots and fan out neighbours whose labels would overlap.
+    ordered_mice = sorted(percentages_by_mouse, key=lambda mouse_id: percentages_by_mouse[mouse_id])
+    ordered_percentages = [percentages_by_mouse[mouse_id] for mouse_id in ordered_mice]
+    label_spacing = 0.065 * y_limit
+    gaps = np.flatnonzero(np.diff(ordered_percentages) > label_spacing) + 1
+
+    positions_by_mouse = {}
+    for nearby_mice in np.split(ordered_mice, gaps):
+        offsets = np.arange(len(nearby_mice)) - (len(nearby_mice) - 1) / 2
+        positions_by_mouse.update(zip(nearby_mice, offsets))
+
+    figure, axis = plt.subplots(figsize=(4.8, 4.5), layout="constrained")
+
+    for group, mice in mouse_groups.items():
+        percentages = [percentages_by_mouse[mouse_id] for mouse_id in mice]
+        positions = [positions_by_mouse[mouse_id] for mouse_id in mice]
+        axis.scatter(
+            positions, percentages, s=45, label=f"{group} (n={len(mice)})",
+            zorder=3, clip_on=False,
+        )
+        for mouse_id, position, percentage in zip(mice, positions, percentages):
+            # Put labels below dots near the top of the percentage scale.
+            label_offset = -7 if percentage > 95 else 7
+            alignment = "top" if percentage > 95 else "bottom"
+            axis.annotate(
+                mouse_id, (position, percentage), xytext=(0, label_offset),
+                textcoords="offset points", ha="center", va=alignment, fontsize=9,
+            )
+
+    half_width = max(2.5, max(abs(position) for position in positions_by_mouse.values()) + 0.7)
+    axis.set(
+        xlim=(-half_width, half_width), ylim=(0, y_limit), xticks=[],
+        ylabel=f"Test frames with error > {threshold_cm:g} cm (%)",
+    )
+    axis.spines[["top", "right"]].set_visible(False)
+    axis.grid(axis="y", alpha=0.25)
+    axis.set_axisbelow(True)
+    axis.legend(
+        loc="lower center", bbox_to_anchor=(0.5, 1),
+        ncols=min(2, len(mouse_groups)), frameon=False, borderaxespad=0,
+    )
+    return figure
+
+
+def plot_trial_error_heatmap(results, setup, mouse_groups, *, threshold_cm=50):
+    """Show consecutive test trials in one heatmap row per recording."""
+    recordings_by_mouse = _recordings_for_mice(results, setup, mouse_groups)
+    row_labels = []
+    rows = []
+    group_rows = []
+
+    for group, mice in mouse_groups.items():
+        first_row = len(rows)
+        for mouse_id in mice:
+            recordings = sorted(recordings_by_mouse[mouse_id])
+            for session, recording in enumerate(recordings, start=1):
+                fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
+                trial_percentages = []
+                for fit in sorted(fits, key=lambda fit: fit.fold):
+                    _, percentages = trial_error_percentages(fit, threshold_cm)
+                    trial_percentages.extend(percentages)
+
+                label = f"{mouse_id} ({session})" if len(recordings) > 1 else mouse_id
+                row_labels.append(label)
+                rows.append(trial_percentages)
+
+        group_rows.append((group, first_row, len(rows) - 1))
+
+    figure, axis = plt.subplots(
+        figsize=(9, max(3, 1.45 + 0.31 * len(rows))), layout="constrained",
+    )
+    for row, percentages in enumerate(rows):
+        # Each tile spans one trial. Each recording spans 0–100% of its own trials.
+        progress_edges = np.linspace(0, 100, len(percentages) + 1)
+        heatmap = axis.pcolormesh(
+            progress_edges, [row - 0.5, row + 0.5], [percentages],
+            cmap="Blues", vmin=0, vmax=100,
+        )
+    axis.hlines(np.arange(1, len(rows)) - 0.5, 0, 100, color="white", linewidth=0.8)
+
+    for group, first_row, last_row in group_rows:
+        if first_row > 0:
+            axis.axhline(first_row - 0.5, color="0.35", linewidth=0.9)
+        axis.annotate(
+            group, (0, (first_row + last_row) / 2),
+            xycoords=axis.get_yaxis_transform(), xytext=(-69, 0), textcoords="offset points",
+            ha="right", va="center",
+        )
+
+    axis.set_yticks(range(len(rows)), row_labels)
+    axis.set(
+        xlim=(0, 100), ylim=(len(rows) - 0.5, -0.5),
+        xlabel="Progress through recording (% of trials)",
+    )
+    axis.tick_params(axis="y", length=0)
+    figure.colorbar(
+        heatmap, ax=axis, ticks=np.arange(0, 101, 20),
+        label=f"Test frames with error > {threshold_cm:g} cm (%)",
+    )
     return figure
 
 

@@ -34,9 +34,6 @@ ptyprocess==0.7.0
 pure_eval==0.2.4
 Pygments==2.21.0
 pyparsing==3.3.3
-PyQt5==5.15.11
-PyQt5-Qt5==5.15.19
-PyQt5_sip==12.20.1
 python-dateutil==4.0.0
 pyzmq==27.3.0
 setuptools==84.2.1

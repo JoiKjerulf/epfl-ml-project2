@@ -268,7 +268,7 @@ def average_bin_weights(fits):
     return positions, np.mean(aligned_weights, axis=0)
 
 
-def render_strands(angles, colours, radii, span):
+def render_strands(angles, colours, radii, span, *, jump_fades=None):
     """Draw the strands, adding light wherever they overlap."""
     size = 3000
     pixels_per_unit = (size - 1) / (2 * span)
@@ -279,8 +279,14 @@ def render_strands(angles, colours, radii, span):
     # Change angle slowly near each ring so the curves join smoothly.
     angle_progress = 0.5 - 0.5 * np.cos(np.pi * progress)
 
-    for neuron_angles, colour in zip(angles, colours):
+    # Fade the middle of a long jump. Both ring endpoints retain full brightness.
+    middle = np.sin(np.pi * progress) ** 2
+    if jump_fades is None:
+        jump_fades = np.zeros((len(angles), len(radii) - 1))
+
+    for neuron_angles, colour, fades in zip(angles, colours, jump_fades):
         sections = []
+        section_brightness = []
         for ring in range(len(radii) - 1):
             radius = radii[ring] + (radii[ring + 1] - radii[ring]) * progress
             angle_change = neuron_angles[ring + 1] - neuron_angles[ring]
@@ -289,6 +295,7 @@ def render_strands(angles, colours, radii, span):
                 radius * np.cos(theta),
                 radius * np.sin(theta),
             )))
+            section_brightness.append(1 - fades[ring] * middle)
         curve = np.concatenate(sections)
 
         # Space the drawing points evenly along the curve so a sharp
@@ -297,6 +304,7 @@ def render_strands(angles, colours, radii, span):
         distances = np.r_[0, np.cumsum(lengths)]
         sample_count = max(2, int(distances[-1] * pixels_per_unit * 1.55))
         samples = np.linspace(0, distances[-1], sample_count)
+        brightness = np.interp(samples, distances, np.concatenate(section_brightness))
 
         x = (np.interp(samples, distances, curve[:, 0]) + span) * pixels_per_unit
         y = (span - np.interp(samples, distances, curve[:, 1])) * pixels_per_unit
@@ -307,7 +315,7 @@ def render_strands(angles, colours, radii, span):
         right, down = x - col, y - row
         for dx, x_share in ((0, 1 - right), (1, right)):
             for dy, y_share in ((0, 1 - down), (1, down)):
-                pixel_light = (x_share * y_share)[:, None] * colour
+                pixel_light = (x_share * y_share * brightness)[:, None] * colour
                 np.add.at(light, (row + dy, col + dx), pixel_light)
 
     # Blur a copy of each colour channel and mix it back in for the glow.
@@ -322,7 +330,7 @@ def render_strands(angles, colours, radii, span):
     return light
 
 
-def plot_decoder_strands(results, recording, setup, *, recording_label=None):
+def plot_decoder_strands(results, recording, setup, *, recording_label=None, fade_long_jumps=True):
     """Draw one strand per neuron through current activity and three histories."""
     if len(setup.history) != 3:
         raise ValueError("This figure uses current activity and three history windows.")
@@ -348,8 +356,15 @@ def plot_decoder_strands(results, recording, setup, *, recording_label=None):
     )
     colours = palette(track_fraction[:, 0])[:, :3]
 
+    jump_fades = None
+    if fade_long_jumps:
+        # Start fading past a quarter of the track. At half the track or more,
+        # the midpoint gets one tenth of the original brightness.
+        jump_distances = np.abs(np.diff(track_fraction, axis=1))
+        jump_fades = 0.9 * np.clip((jump_distances - 0.25) / 0.25, 0, 1)
+
     span = 1.12
-    light = render_strands(angles, colours, radii, span)
+    light = render_strands(angles, colours, radii, span, jump_fades=jump_fades)
     background = np.array([0.032, 0.037, 0.069])
 
     # Let dense bundles brighten gradually towards white.
@@ -395,20 +410,20 @@ def plot_decoder_strands(results, recording, setup, *, recording_label=None):
     neuron_count = len(angles)
     name = recording_label or recording
     figure.text(
-        0.061, 0.95, "One strand per neuron",
+        0.061, 0.95, "Where the model's weights peak",
         fontsize=24, weight="bold", color="#ecedfb",
     )
     figure.text(
-        0.063, 0.916, f"{neuron_count} neurons in a fitted position decoder",
+        0.063, 0.916, f"{neuron_count} neurons",
         fontsize=9.9, color="#a0abc9",
     )
     figure.text(
-        0.063, 0.071, "Each ring marks the position bin with the largest learned weight for that input.",
+        0.063, 0.071, "Each ring corresponds to one input type.\nA neuron’s strand crosses each ring at the position bin where that input has its largest weight.",
         fontsize=9, color="#ecedfb",
     )
     figure.text(
         0.063, 0.047,
-        f"{name}  |  Weights averaged across five fits  |  Hue marks the current-activity position",
+        f"{name}  |  Weights averaged across five fits  |  Each strand’s colour is set by its position on the outer ring.",
         fontsize=7.8, color="#a0abc9",
     )
 

@@ -270,7 +270,7 @@ def average_bin_weights(fits):
 
 def render_strands(angles, colours, radii, span):
     """Draw the strands, adding light wherever they overlap."""
-    size = 1770
+    size = 3000
     pixels_per_unit = (size - 1) / (2 * span)
     light = np.zeros((size, size, 3), dtype=np.float32)
 

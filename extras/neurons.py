@@ -133,6 +133,11 @@ def neuron_profiles(
         # f"{selection} · model trained on {fits[0].training_samples.lower()}",
         fontsize=11,
     )
+    figure.suptitle(
+        f"{recording.name[0:5]} (2) · {scope} · {setup.label()}",
+        # f"{selection} · model trained on {fits[0].training_samples.lower()}",
+        fontsize=11,
+    )
     return figure
 
 

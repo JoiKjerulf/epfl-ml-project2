@@ -10,7 +10,7 @@ import numpy as np
 
 from main.helpers import select_folds
 from main.recordings import development_recordings
-
+from main.data import build_features, load_recording
 
 def sample_description(results):
     # Keep the observation type visible, since averaging changes what one error measures.
@@ -145,7 +145,7 @@ def trial_error_percentages(fit, threshold_cm):
     return trial_ids, percentages
 
 
-def plot_trial_errors(results, recording, setup, threshold_cm=50):
+def plot_trial_errors(results, recording, setup, threshold_cm=50, recording_name = None):
     """Show how often the absolute position error exceeds a threshold in each test trial."""
     fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
     trial_ids = []
@@ -181,7 +181,10 @@ def plot_trial_errors(results, recording, setup, threshold_cm=50):
         xlabel="Trial ID",
         ylabel=f"Test frames with error > {threshold_cm:g} cm (%)",
     )
-    axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
+    if recording_name:
+        axis.set_title(f"{recording_name} · {setup.label()}", fontsize=10, pad=28)
+    else:
+        axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
     axis.grid(axis="y", alpha=0.25)
     return figure
 
@@ -504,7 +507,7 @@ def plot_development_ranking(ranking):
 
 
 
-def plot_paired_changes(ranking, parameter, *, ax=None):
+def plot_paired_changes(ranking, parameter, *, ax=None, panel_label=None):
     """Plot matched changes from the winning value of one hyperparameter."""
     titles = {
         "history": "History windows",
@@ -577,15 +580,19 @@ def plot_paired_changes(ranking, parameter, *, ax=None):
         )
         tick_labels.append(f"{label(value)}  (n={len(changes)})")
 
-    ax.text(
-        1.02, 1.02, "Median (cm)",
-        transform=ax.transAxes, va="bottom", color=median_color,
-    )
     ax.axvline(0, color="0.4", linestyle="--", linewidth=1, zorder=1)
     ax.set_yticks(range(len(values)), tick_labels)
     ax.set_ylim(len(values) - 0.5, -0.5)
-    ax.set_title(f"{titles[parameter]} · reference {label(reference_value)}")
-    ax.set_xlabel("Change in development score (cm)")
+
+    if panel_label is None:
+        ax.text(
+            1.02, 1.02, "Median (cm)",
+            transform=ax.transAxes, va="bottom", color=median_color,
+        )
+        ax.set_title(f"{titles[parameter]} · reference {label(reference_value)}")
+        ax.set_xlabel("Change in development score (cm)")
+    else:
+        ax.set_title(f"({panel_label}) {titles[parameter]}")
     ax.grid(axis="x", alpha=0.2)
     ax.set_axisbelow(True)
 
@@ -600,6 +607,27 @@ def plot_paired_changes(ranking, parameter, *, ax=None):
     )
 
     return ax
+
+
+def plot_paired_changes_grid(ranking):
+    """Draw the four matched comparisons together with one legend and x-axis label."""
+    parameters = ("history", "spatial_strength", "learning_rate", "weight_decay")
+    with plt.rc_context({"font.size": 8, "axes.titlesize": 8}):
+        figure, axes = plt.subplots(2, 2, figsize=(7.2, 4.2), layout="constrained")
+        for axis, parameter, letter in zip(axes.flat, parameters, "abcd"):
+            plot_paired_changes(ranking, parameter, ax=axis, panel_label=letter)
+
+        panel_legend = axes[0, 0].get_legend()
+        labels = [text.get_text() for text in panel_legend.get_texts()]
+        figure.legend(
+            panel_legend.legend_handles, labels, loc="outside upper center", ncols=3, frameon=False,
+        )
+        for axis in axes.flat:
+            axis.get_legend().remove()
+
+        figure.supxlabel("Change in score (cm)")
+    return figure
+
 
 def recording_overview(results, names, setup, statistic="mean", *, sample="test"):
     """Show one error statistic per recording and fold for training or test frames."""
@@ -629,7 +657,12 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
     image = axis.imshow(errors, cmap=palette, aspect="auto", interpolation="nearest")
     annotate_errors(axis, image, errors, brightness_cutoff=0.43)
 
-    axis.set_yticks(range(len(names)), names)
+    short_names = [name[0:5] for name in names]
+    short_names = [
+        f"{name} ({short_names[:i + 1].count(name)})" if short_names.count(name) > 1 else name
+        for i, name in enumerate(short_names)
+        ]
+    axis.set_yticks(range(len(short_names)), short_names)
     axis.set_xticks(range(5), [f"Fold {fold}" for fold in range(1, 6)])
     axis.xaxis.tick_top()
     axis.tick_params(which="both", length=0)
@@ -646,4 +679,166 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
     colorbar = figure.colorbar(image, ax=axis, label="Error (cm)")
     # Label both ends and the intervals between them on the linear scale.
     colorbar.set_ticks(np.linspace(*image.get_clim(), 5))
+    return figure
+
+
+
+def _neuron_subset_errors(fit, test_inputs, neuron_order, neuron_counts):
+    """Score nested subsets, holding all other inputs at their training means."""
+    weights = fit.model.weight.detach().cpu().numpy()
+    bias = fit.model.bias.detach().cpu().numpy()
+    centers = (fit.edges[:-1] + fit.edges[1:]) / 2
+
+    neuron_count = len(neuron_order)
+    feature_groups = 1 + len(fit.setup.history)
+    group_offsets = np.arange(feature_groups)[:, None] * neuron_count
+
+    # A zero scaled input contributes nothing beyond the model's fitted bias.
+    scores = np.broadcast_to(bias, (len(test_inputs), len(bias))).copy()
+    errors = np.empty((len(neuron_counts), len(test_inputs)))
+    previous_count = 0
+    for index, count in enumerate(neuron_counts[:-1]):
+        # Add only the newly included neurons, using all history inputs for each.
+        added_neurons = neuron_order[previous_count:count]
+        columns = (group_offsets + added_neurons).ravel()
+        added_weights = weights[:, columns].T
+        for first in range(0, len(test_inputs), 2048):
+            rows = slice(first, first + 2048)
+            scores[rows] += test_inputs[rows, columns] @ added_weights
+
+        estimates = centers[scores.argmax(axis=1)]
+        errors[index] = np.abs(estimates - fit.measured)
+        previous_count = count
+
+    # The final point uses the saved predictions for the full model.
+    errors[-1] = fit.errors
+    return errors
+
+
+def _recording_neuron_curves(
+    recording, fits, setup, neuron_percentages, weight_percentages,
+):
+    """Summarize squared weights and held-out median errors for one recording."""
+    fits.sort(key=lambda fit: fit.fold)
+    if any(fit.training_samples != "Frames" or fit.test_samples != "Frames" for fit in fits):
+        raise ValueError("This plot uses models trained and tested on individual frames.")
+
+    neuron_count = len(recording.neuron_ids)
+    if neuron_count < 1:
+        raise ValueError("The recording must contain at least one neuron.")
+    neuron_positions = np.linspace(0, 100, neuron_count + 1)
+    counts = np.ceil(neuron_percentages / 100 * neuron_count).astype(int)
+    counts, percentage_columns = np.unique(counts, return_inverse=True)
+    features = build_features(recording, setup.history)
+    cumulative_shares = []
+    fold_errors = []
+
+    for fit in fits:
+        # A weight shared by every bin affects each bin score by the same amount.
+        weights = fit.model.weight.detach().cpu().numpy().astype(float)
+        weights -= weights.mean(axis=0, keepdims=True)
+        weights = weights.reshape(setup.bins, 1 + len(setup.history), neuron_count)
+        strength = (weights ** 2).sum(axis=(0, 1))
+        if strength.sum() == 0:
+            raise ValueError(f"Fold {fit.fold} has no weight differences across bins.")
+
+        # Rank within each fold using only the weights fitted on that fold's training data.
+        ranked_neurons = np.argsort(-strength, kind="stable")
+        cumulative = np.cumsum(strength[ranked_neurons])
+        share = np.r_[0, 100 * cumulative / cumulative[-1]]
+        cumulative_shares.append(np.interp(weight_percentages, neuron_positions, share))
+
+        # Saved test rows refer to the original recording. Restore their inputs
+        # in the same order and scale them using that fold's training statistics.
+        test_rows = np.searchsorted(recording.target_rows, fit.raw_rows)
+        if (
+            np.any(test_rows >= len(features))
+            or np.any(recording.target_rows[test_rows] != fit.raw_rows)
+        ):
+            raise ValueError("Pass the same recording and retained frames used to fit the model.")
+        test_inputs = fit.scaler.transform(features[test_rows])
+        fold_errors.append(_neuron_subset_errors(fit, test_inputs, ranked_neurons, counts))
+
+    # Pool the held-out frames, giving each frame equal weight in the median.
+    errors = np.concatenate(fold_errors, axis=1)
+    median_errors = np.median(errors, axis=1)
+    weight_curve = np.median(cumulative_shares, axis=0)
+    return weight_curve, median_errors[percentage_columns]
+
+
+def plot_neuron_importance(
+    results, setup, data_folder, mouse_groups, *, trim_fraction=0.05,
+    neuron_percentages=(1, 2.5, 5, 10, 20, 40, 60, 80),
+):
+    """Compare cumulative weights and test errors for individual recordings."""
+    recordings_by_mouse = _recordings_for_mice(results, setup, mouse_groups)
+
+    neuron_percentages = np.asarray(sorted(set(neuron_percentages) | {100}))
+    if not np.all((neuron_percentages > 0) & (neuron_percentages <= 100)):
+        raise ValueError("Neuron percentages must be greater than 0 and at most 100.")
+    weight_percentages = np.arange(101)
+    weights_by_recording = {}
+    errors_by_recording = {}
+
+    # Reload one recording at a time to rebuild the test inputs for its saved fits.
+    for names in recordings_by_mouse.values():
+        for name in sorted(names):
+            fits = select_folds(results, name, setup, (1, 2, 3, 4, 5))
+            recording = load_recording(data_folder, name, trim_fraction=trim_fraction)
+            weights, errors = _recording_neuron_curves(
+                recording, fits, setup, neuron_percentages, weight_percentages,
+            )
+            weights_by_recording[name] = weights
+            errors_by_recording[name] = errors
+            del recording
+
+    # The 90% reference gives each mouse equal weight, even across repeat recordings.
+    mouse_weights = [
+        np.mean([weights_by_recording[name] for name in sorted(names)], axis=0)
+        for names in recordings_by_mouse.values()
+    ]
+    median_weights = np.median(mouse_weights, axis=0)
+
+    figure, (weight_axis, error_axis) = plt.subplots(
+        1, 2, figsize=(11, 4), sharex=True, layout="constrained",
+    )
+    group_handles = []
+    for group_index, (group, mice) in enumerate(mouse_groups.items()):
+        color = f"C{group_index % 10}"
+        names = [name for mouse_id in mice for name in sorted(recordings_by_mouse[mouse_id])]
+        for name in names:
+            weight_axis.plot(
+                weight_percentages, weights_by_recording[name], color=color, alpha=0.75, label=name,
+            )
+            error_axis.plot(
+                neuron_percentages, errors_by_recording[name], color=color,
+                marker="o", markersize=3, alpha=0.75, label=name,
+            )
+        group_handles.append(Line2D([], [], color=color, label=group))
+
+    percent_at_90 = np.interp(90, median_weights, weight_percentages)
+    reference_line = weight_axis.axhline(
+        90, color="0.55", linestyle=":", label=f"90% of weight at {percent_at_90:.1f}% of neurons",
+    )
+    weight_axis.scatter(percent_at_90, 90, color="tab:blue", s=24, zorder=3)
+    weight_axis.set(title="Concentration of learned weights", ylabel="Squared weight retained (%)", ylim=(0, 102))
+    weight_axis.legend(handles=[*group_handles, reference_line], loc="lower right", frameon=False)
+
+    error_label = "Median absolute test error (cm)"
+    if all(errors.min() > 0 for errors in errors_by_recording.values()):
+        # Keep errors of a few centimetres visible when very small subsets perform poorly.
+        error_axis.set_yscale("log")
+        lower, upper = error_axis.get_ylim()
+        ticks = [tick for tick in (0.5, 1, 2, 5, 10, 20, 50, 100, 200) if lower <= tick <= upper]
+        if len(ticks) >= 2:
+            error_axis.set_yticks(ticks, [f"{tick:g}" for tick in ticks])
+        error_label = "Median absolute test error (cm, log scale)"
+    error_axis.set(title="Decoding with fewer neurons", ylabel=error_label)
+    error_axis.legend(handles=group_handles, frameon=False)
+
+    for axis in (weight_axis, error_axis):
+        axis.set(xlim=(0, 100), xlabel="Neurons kept (%)")
+        axis.grid(axis="y", alpha=0.25)
+    figure.suptitle("Cumulative weight and neuron usage in decoding")
+    # figure.suptitle(f"{len(recordings_by_mouse)} mice · {len(errors_by_recording)} recordings")
     return figure

@@ -145,7 +145,7 @@ def trial_error_percentages(fit, threshold_cm):
     return trial_ids, percentages
 
 
-def plot_trial_errors(results, recording, setup, threshold_cm=50):
+def plot_trial_errors(results, recording, setup, threshold_cm=50, recording_name = None):
     """Show how often the absolute position error exceeds a threshold in each test trial."""
     fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
     trial_ids = []
@@ -181,7 +181,10 @@ def plot_trial_errors(results, recording, setup, threshold_cm=50):
         xlabel="Trial ID",
         ylabel=f"Test frames with error > {threshold_cm:g} cm (%)",
     )
-    axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
+    if recording_name:
+        axis.set_title(f"{recording_name} · {setup.label()}", fontsize=10, pad=28)
+    else:
+        axis.set_title(f"{recording} · {setup.label()}", fontsize=10, pad=28)
     axis.grid(axis="y", alpha=0.25)
     return figure
 
@@ -504,7 +507,7 @@ def plot_development_ranking(ranking):
 
 
 
-def plot_paired_changes(ranking, parameter, *, ax=None):
+def plot_paired_changes(ranking, parameter, *, ax=None, panel_label=None):
     """Plot matched changes from the winning value of one hyperparameter."""
     titles = {
         "history": "History windows",
@@ -577,15 +580,19 @@ def plot_paired_changes(ranking, parameter, *, ax=None):
         )
         tick_labels.append(f"{label(value)}  (n={len(changes)})")
 
-    ax.text(
-        1.02, 1.02, "Median (cm)",
-        transform=ax.transAxes, va="bottom", color=median_color,
-    )
     ax.axvline(0, color="0.4", linestyle="--", linewidth=1, zorder=1)
     ax.set_yticks(range(len(values)), tick_labels)
     ax.set_ylim(len(values) - 0.5, -0.5)
-    ax.set_title(f"{titles[parameter]} · reference {label(reference_value)}")
-    ax.set_xlabel("Change in development score (cm)")
+
+    if panel_label is None:
+        ax.text(
+            1.02, 1.02, "Median (cm)",
+            transform=ax.transAxes, va="bottom", color=median_color,
+        )
+        ax.set_title(f"{titles[parameter]} · reference {label(reference_value)}")
+        ax.set_xlabel("Change in development score (cm)")
+    else:
+        ax.set_title(f"({panel_label}) {titles[parameter]}")
     ax.grid(axis="x", alpha=0.2)
     ax.set_axisbelow(True)
 
@@ -600,6 +607,27 @@ def plot_paired_changes(ranking, parameter, *, ax=None):
     )
 
     return ax
+
+
+def plot_paired_changes_grid(ranking):
+    """Draw the four matched comparisons together with one legend and x-axis label."""
+    parameters = ("history", "spatial_strength", "learning_rate", "weight_decay")
+    with plt.rc_context({"font.size": 8, "axes.titlesize": 8}):
+        figure, axes = plt.subplots(2, 2, figsize=(7.2, 4.2), layout="constrained")
+        for axis, parameter, letter in zip(axes.flat, parameters, "abcd"):
+            plot_paired_changes(ranking, parameter, ax=axis, panel_label=letter)
+
+        panel_legend = axes[0, 0].get_legend()
+        labels = [text.get_text() for text in panel_legend.get_texts()]
+        figure.legend(
+            panel_legend.legend_handles, labels, loc="outside upper center", ncols=3, frameon=False,
+        )
+        for axis in axes.flat:
+            axis.get_legend().remove()
+
+        figure.supxlabel("Change in score (cm)")
+    return figure
+
 
 def recording_overview(results, names, setup, statistic="mean", *, sample="test"):
     """Show one error statistic per recording and fold for training or test frames."""
@@ -629,7 +657,12 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
     image = axis.imshow(errors, cmap=palette, aspect="auto", interpolation="nearest")
     annotate_errors(axis, image, errors, brightness_cutoff=0.43)
 
-    axis.set_yticks(range(len(names)), names)
+    short_names = [name[0:5] for name in names]
+    short_names = [
+        f"{name} ({short_names[:i + 1].count(name)})" if short_names.count(name) > 1 else name
+        for i, name in enumerate(short_names)
+        ]
+    axis.set_yticks(range(len(short_names)), short_names)
     axis.set_xticks(range(5), [f"Fold {fold}" for fold in range(1, 6)])
     axis.xaxis.tick_top()
     axis.tick_params(which="both", length=0)

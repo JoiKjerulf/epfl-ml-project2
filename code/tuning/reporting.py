@@ -12,7 +12,11 @@ def print_table(headings, rows):
 
 
 def print_held_out_summary(results, recordings, setup):
-    """Report pooled frame errors from all five folds of each held-out recording."""
+    """Pool absolute errors in cm across five folds for each held-out recording.
+
+    Each frame appears once in the test pool and four times in the training
+    pool. The baseline predicts the most frequently occupied training bin.
+    """
     headings = ["Recording", "Train median", "Test median", "Test MAE", "Test p95", "Baseline median"]
     rows = []
 

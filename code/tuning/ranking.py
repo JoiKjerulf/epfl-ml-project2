@@ -6,7 +6,7 @@ from tuning.reporting import print_table
 
 
 def rank_development_setups(results, setups):
-    """Rank setups by the mean of the six recording medians, in centimetres.
+    """Rank setups by the mean of the development recording medians, in centimetres.
 
     Supply frame-level test results for all five folds of each development
     recording. Each recording's median pools its held-out frames across folds.
@@ -27,7 +27,7 @@ def rank_development_setups(results, setups):
             cap_count += sum(bool(result.reached_epoch_cap) for result in fits)
             fit_count += len(fits)
 
-        # Give the six recordings equal influence, regardless of their frame counts.
+        # Give every recording equal influence, regardless of their frame counts.
         score = np.mean(list(recording_medians.values()))
         rows.append({
             "setup": setup,
@@ -39,7 +39,6 @@ def rank_development_setups(results, setups):
 
     # Smaller error ranks first. Exact ties retain the supplied setup order.
     return sorted(rows, key=lambda row: row["development_score_cm"])
-
 
 
 def print_development_ranking(ranking):

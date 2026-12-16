@@ -10,7 +10,7 @@ import numpy as np
 
 from main.setups import Setup
 
-# The dataclass decorator creates a constructor that stores these named fields.
+
 @dataclass
 class Recording:
     # Activity and behavior use the original CSV row order.
@@ -26,7 +26,11 @@ class Recording:
 
 
 def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad_multiplier=3.0):
-    # Read the small behavior file first. Its rows define the frame order for both files.
+    """Align behaviour and activity, then identify which frames to predict.
+
+    trim_fraction excludes that fraction of the position range at each end.
+    Pass 0.0 for the full track, as in the main notebooks.
+    """
     folder = Path(data_folder) / name
     with (folder / "behavior_data.csv").open() as source:
         rows = list(csv.DictReader(source))
@@ -34,9 +38,9 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     # Convert CSV text into numerical arrays so we can calculate with whole columns.
     times = np.array([float(row["imaging_frames_times"]) for row in rows])
     positions = np.array([float(row["position"]) for row in rows])
-    # trials = np.array([float(row["trials"]) for row in rows])
 
-    # The held out recordings start with empty trials so we need to exclude them
+    # Some sessions start before the first labelled trial. Keep those rows
+    # aligned with the neural CSV, but exclude them from targets and histories.
     trial_labels = [row["trials"].strip() for row in rows]
     first_trial_row = next(
         (index for index, label in enumerate(trial_labels) if label),
@@ -49,7 +53,6 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     trials[first_trial_row:] = [
         float(label) for label in trial_labels[first_trial_row:]
     ]
-
 
     # Normalize the spelling before converting the exported reward flags to booleans.
     flags = [row["reward_zones"].strip().lower() for row in rows]
@@ -76,7 +79,6 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     starts_segment = np.r_[True, intervals > 3 * np.median(intervals)]
     starts_segment[first_trial_row] = True
 
-
     # Splitting by whole trials is safe only if history also stops at trial boundaries.
     if np.any((trials[1:] != trials[:-1]) & ~starts_segment[1:]):
         raise ValueError("A trial boundary has no imaging gap, so history would cross trials.")
@@ -87,10 +89,6 @@ def load_recording(data_folder, name, trim_fraction=0.05, *, binarize=False, mad
     # np.ptp gives the distance between the smallest and largest observed positions.
     trim = trim_fraction * np.ptp(positions)
     keep = (positions >= positions.min() + trim) & (positions <= positions.max() - trim)
-    # & combines both conditions and ~ reverses the reward flag. flatnonzero
-    # returns the row indices where the combined condition is True.
-
-
     keep[:first_trial_row] = False
     target_rows = np.flatnonzero(keep & ~reward_zones)
 
@@ -146,7 +144,12 @@ def binarize_activity(folder, activity, neuron_ids, mad_multiplier):
 
 
 def build_features(recording, history):
-    """Return current activity followed by the requested averages, for retained targets."""
+    """Build one row per target frame, with one column per neuron for each time window.
+
+    Start with current activity. For each history duration in seconds, append
+    each neuron's mean from that far back through the current frame. Windows
+    stop at the start of the current uninterrupted imaging segment.
+    """
     target_rows = recording.target_rows
     neuron_count = len(recording.neuron_ids)
 
@@ -211,7 +214,11 @@ def trials_in_order(trials):
 
 
 def make_trial_folds(recording, *, validation=False):
-    """Hold out each consecutive fifth of the retained trials once."""
+    """Test on each of five consecutive trial blocks once and train on the other four.
+
+    Only the spatial comparison sets validation=True. It reserves some of
+    the remaining trials to choose an epoch without using the test block.
+    """
     trials = recording.trials[recording.target_rows]
     ordered_trials = trials_in_order(trials)
     if len(ordered_trials) < 5:
@@ -274,6 +281,7 @@ def activity_profile(recording, raw_rows, neuron_columns, edges):
 
 
 def save_development_ranking(ranking, path):
+    """Save every setup, its score and the per-recording medians as JSON."""
     records = []
     for rank, row in enumerate(ranking, start=1):
         record = {**row, "rank": rank, "setup": asdict(row["setup"])}
@@ -283,6 +291,7 @@ def save_development_ranking(ranking, path):
 
 
 def load_development_ranking(path):
+    """Restore the saved order and rebuild Setup objects for the plotting functions."""
     ranking = json.loads(Path(path).read_text())
     for row in ranking:
         setup_values = row["setup"]
@@ -290,4 +299,3 @@ def load_development_ranking(path):
         row["setup"] = Setup(**setup_values)
 
     return ranking
-

@@ -1,7 +1,11 @@
+"""Convert positions to bins and summarise predictions from fitted folds."""
+
 import numpy as np
 import torch
 
+
 def position_edges(positions, bins):
+    """Divide this fold's training position range into equal intervals in cm."""
     lower = positions.min()
     upper = positions.max()
     if upper <= lower:
@@ -20,6 +24,7 @@ def predicted_positions(probabilities, edges):
     centers = (edges[:-1] + edges[1:]) / 2
     return centers[probabilities.argmax(axis=1)]
 
+
 def select_folds(results, recording, setup, folds):
     """Find exactly one fit for each requested fold."""
     chosen = [
@@ -31,7 +36,9 @@ def select_folds(results, recording, setup, folds):
         raise ValueError(f"{recording}: expected exactly one result per requested fold.")
     return chosen
 
+
 def print_test_errors(results, recording_names, setup):
+    """Pool all five test folds, then print one median and mean per recording."""
     print(f"{'Recording':<22} {'Test median (cm)':>16} {'Test MAE (cm)':>14}")
 
     for recording_name in recording_names:

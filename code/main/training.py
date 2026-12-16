@@ -8,10 +8,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from main.data import build_features, load_recording, make_trial_folds
-
-from main.setups import Scaler, Result
-
 from main.helpers import position_edges, position_labels, predicted_positions
+from main.setups import Scaler, Result
 
 
 # Scoring does not update weights, so PyTorch can skip tracking gradients here.
@@ -37,7 +35,7 @@ def evaluate(model, features, labels, batch_size, *, return_probabilities=True):
 
 
 def training_order(training_trials, shuffle):
-    """Change this function to change the frame order within a training pass."""
+    """Shuffle individual training frames once per epoch, after splitting by trial."""
     return shuffle.permutation(len(training_trials))
 
 
@@ -106,7 +104,13 @@ def score_training_epoch(model, training, labels, setup, settings, number):
 
 
 def fit_model(training, positions, trials, setup, settings, *, edges=None, validation=None):
-    """Fit one model. The spatial comparison can supply validation inputs and positions."""
+    """Fit a new linear classifier for one fold and return it on the CPU.
+
+    After each epoch, compare the training objective with its previous value.
+    Stop when the relative change stays below objective_tolerance for
+    settings.patience epochs in a row, or when the epoch limit is reached.
+    Only the spatial comparison selects an epoch by validation mean absolute error.
+    """
     learning_rate = settings.learning_rate if setup.learning_rate is None else setup.learning_rate
     spatial_strength = settings.spatial_strength if setup.spatial_strength is None else setup.spatial_strength
 
@@ -267,7 +271,11 @@ def train_recordings(
     data_folder, names, setups, settings, trim_fraction=0.05, *, progress=True,
     binarize=False, mad_multiplier=3.0, score_training=False,
 ):
-    """Load and fit each recording in turn."""
+    """Return one Result per recording, setup and fold.
+
+    Each recording has its own neurons, so only the hyperparameters carry
+    over. Set score_training=True to also measure final training errors.
+    """
     results = []
     for name in names:
         if progress:

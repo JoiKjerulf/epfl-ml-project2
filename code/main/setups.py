@@ -1,19 +1,19 @@
-
-from dataclasses import dataclass, asdict
-import numpy as np
-from torch import nn
+"""Model settings, per-fold results and the saved winners of previous sweeps."""
 
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
+
+import numpy as np
+from torch import nn
 
 from main.helpers import predicted_positions
 
 
-
 @dataclass(frozen=True)
 class Setup:
-    # One exact combination of model settings. frozen=True prevents accidental edits
-    # to a setup after it has been attached to a trained result.
+    """One configuration to compare. History gives window lengths in seconds."""
+
     bins: int
     history: tuple
     weight_decay: float = 0.01
@@ -42,22 +42,27 @@ class Setup:
 
 @dataclass
 class Settings:
-    # Run defaults. A setup can override learning rate and spatial strength.
+    """Defaults shared by fits. Setup can override learning rate and spatial strength."""
+
     learning_rate: float = 0.003
     batch_size: int = 1024
     max_epochs: int = 32
     patience: int = 5
     seed: int = 2211
     spatial_strength: float = 0.1
-    # Training-only fitting uses this relative objective change to detect stability.
     # A tolerance of 0.001 means a change smaller than 0.1% between epochs.
     objective_tolerance: float = 0.001
+    # Auto selects CUDA when available and CPU otherwise.
     device: str = "auto"
 
 
 @dataclass
 class Scaler:
-    # Keep the training means and divisors so validation and test use the same scale.
+    """Scale each neuron's current activity and each history average separately.
+
+    Fit on the training examples of one fold and reuse those values for testing.
+    """
+
     means: np.ndarray
     scales: np.ndarray
 
@@ -96,8 +101,8 @@ class Scaler:
 
 @dataclass
 class Result:
-    # One setup in one test fold. Keep both its fitted state and its test predictions
-    # so plots can inspect the result directly after training has finished.
+    """One fitted fold, including the model, bin edges and test predictions."""
+
     recording: str
     setup: Setup
     fold: int
@@ -130,7 +135,8 @@ class Result:
         return np.abs(self.predicted - self.measured)
 
 
-def fetch_saved_setup(rank_of_setup = 0):
+def fetch_saved_setup(rank_of_setup=0):
+    """Read a sweep winner from the notebook directory. Rank 0 has the lowest score."""
     winners = json.loads(Path("../outputs/best_setups.json").read_text())
     params = winners[rank_of_setup]["setup"]
     params["history"] = tuple(params["history"])
@@ -140,9 +146,10 @@ def fetch_saved_setup(rank_of_setup = 0):
 
 
 def save_setup(ranking):
+    """Keep each distinct winning setup and score once, sorted by increasing error."""
     path = Path("../outputs/best_setups.json")
     winners = json.loads(path.read_text()) if path.exists() else []
-    
+
     best = ranking[0]
     setup = asdict(best["setup"])
     setup["history"] = list(setup["history"])  # Match the format read from JSON.
@@ -153,7 +160,7 @@ def save_setup(ranking):
     }
     if entry in winners:
         return
-    
+
     winners.append(entry)
     winners.sort(key=lambda winner: winner["score"])
     path.write_text(json.dumps(winners, indent=2))

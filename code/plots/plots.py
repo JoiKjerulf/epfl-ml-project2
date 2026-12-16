@@ -12,6 +12,7 @@ from main.helpers import select_folds
 from main.recordings import development_recordings
 from main.data import build_features, load_recording
 
+
 def sample_description(results):
     # Keep the observation type visible, since averaging changes what one error measures.
     descriptions = {(result.training_samples, result.test_samples) for result in results}
@@ -117,6 +118,8 @@ def confusion_matrix(results, recording, setup, folds=(1, 2, 3, 4, 5), normalize
 
     figure, axis = plt.subplots(figsize=(6, 5), layout="constrained")
     heatmap = draw_confusion(axis, fits, edges, normalize)
+    # Earlier comparisons inherit spatial strength from Settings.
+    strength = "run default" if setup.spatial_strength is None else f"{setup.spatial_strength:g}"
     axis.set(
         xlabel="Estimated position (cm)",
         ylabel="Measured position (cm)",
@@ -124,7 +127,7 @@ def confusion_matrix(results, recording, setup, folds=(1, 2, 3, 4, 5), normalize
             f"{recording}\n"
             f"Measured vs. estimated bins ({fold_label})\n"
             f"{setup.bins} bins · {history}\n"
-            f"Weight decay {setup.weight_decay:g} · Spatial strength {setup.spatial_strength:g}"
+            f"Weight decay {setup.weight_decay:g} · Spatial strength {strength}"
         ),
     )
 
@@ -145,7 +148,7 @@ def trial_error_percentages(fit, threshold_cm):
     return trial_ids, percentages
 
 
-def plot_trial_errors(results, recording, setup, threshold_cm=50, recording_name = None):
+def plot_trial_errors(results, recording, setup, threshold_cm=50, recording_name=None):
     """Show how often the absolute position error exceeds a threshold in each test trial."""
     fits = select_folds(results, recording, setup, (1, 2, 3, 4, 5))
     trial_ids = []
@@ -502,11 +505,6 @@ def plot_development_ranking(ranking):
     return figure
 
 
-
-# yoooo
-
-
-
 def plot_paired_changes(ranking, parameter, *, ax=None, panel_label=None):
     """Plot matched changes from the winning value of one hyperparameter."""
     titles = {
@@ -651,9 +649,9 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
             errors[row, column] = calculate(frame_errors)
 
     figure, axis = plt.subplots(figsize=(9, max(3, len(names) * 0.5)), layout="constrained")
-    # Skip the near-white end of Blues while keeping the data scale linear.
-    blues = plt.get_cmap("viridis")
-    palette = ListedColormap(blues(np.linspace(0, 1, 256)), name="overview_blues")
+    # The colour scale spans the observed errors linearly.
+    viridis = plt.get_cmap("viridis")
+    palette = ListedColormap(viridis(np.linspace(0, 1, 256)), name="overview_viridis")
     image = axis.imshow(errors, cmap=palette, aspect="auto", interpolation="nearest")
     annotate_errors(axis, image, errors, brightness_cutoff=0.43)
 
@@ -668,11 +666,6 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
     axis.tick_params(which="both", length=0)
     axis.spines[:].set_visible(False)
 
-    # Draw thin dividers along the cell boundaries.
-    # axis.set_xticks(np.arange(6) - 0.5, minor=True)
-    # axis.set_yticks(np.arange(len(names) + 1) - 0.5, minor=True)
-    # axis.grid(which="minor", color=figure.get_facecolor(), linewidth=0.8)
-
     figure.suptitle(f"{statistic.capitalize()} absolute error · {sample.capitalize()}", fontsize=14)
     figure.supxlabel(setup.label())
 
@@ -680,7 +673,6 @@ def recording_overview(results, names, setup, statistic="mean", *, sample="test"
     # Label both ends and the intervals between them on the linear scale.
     colorbar.set_ticks(np.linspace(*image.get_clim(), 5))
     return figure
-
 
 
 def _neuron_subset_errors(fit, test_inputs, neuron_order, neuron_counts):
@@ -840,5 +832,4 @@ def plot_neuron_importance(
         axis.set(xlim=(0, 100), xlabel="Neurons kept (%)")
         axis.grid(axis="y", alpha=0.25)
     figure.suptitle("Cumulative weight and neuron usage in decoding")
-    # figure.suptitle(f"{len(recordings_by_mouse)} mice · {len(errors_by_recording)} recordings")
     return figure

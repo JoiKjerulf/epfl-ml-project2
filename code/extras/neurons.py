@@ -2,6 +2,8 @@
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Arc
 
 from main.data import activity_profile
 from main.helpers import select_folds
@@ -64,12 +66,10 @@ def neuron_profiles(
         mean_magnitude = np.abs(fold_weights).mean(axis=0)
         strength = mean_magnitude[ranked_bins].max(axis=(0, 1))
         columns = np.argsort(-strength, kind="stable")[:count]
-        selection = f"{len(columns)} neurons with largest mean absolute weights"
     else:
         columns = np.array([recording.neuron_ids.index(str(neuron_id)) for neuron_id in neuron_ids])
         if len(columns) == 0:
             raise ValueError("Choose at least one neuron ID.")
-        selection = "Manually selected neurons"
 
     # Across all folds, every retained trial contributes once to the activity
     # profile. Pooling overlapping training sets would count the same trials again.
@@ -130,12 +130,6 @@ def neuron_profiles(
     scope = "all five folds" if fold is None else f"fold {fold}"
     figure.suptitle(
         f"{recording.name} · {scope} · {setup.label()}",
-        # f"{selection} · model trained on {fits[0].training_samples.lower()}",
-        fontsize=11,
-    )
-    figure.suptitle(
-        f"{recording.name[0:5]} (2) · {scope} · {setup.label()}",
-        # f"{selection} · model trained on {fits[0].training_samples.lower()}",
         fontsize=11,
     )
     return figure
@@ -233,17 +227,7 @@ def neuron_activity_map(
     return figure
 
 
-
-
-# Crazy plot
-
-
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.patches import Arc
-
-from main.helpers import select_folds
+# The strand plot connects the peak weight positions for each neuron.
 
 
 def average_bin_weights(fits):
@@ -433,5 +417,3 @@ def plot_decoder_strands(results, recording, setup, *, recording_label=None, fad
     )
 
     return figure
-
-

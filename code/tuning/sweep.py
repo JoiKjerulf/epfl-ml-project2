@@ -25,7 +25,7 @@ def sweep_development_setups(data_folder, setups, settings, *, trim_fraction=0.0
 
 
 def evaluate_held_out_recordings(data_folder, selected_setup, settings, trim_fraction=0.05, progress=True):
-    """Fit and score the single development winner within OU025 and OU038."""
+    """Refit the development winner separately on each held-out recording."""
     return train_recordings(
         data_folder, test_recordings, [selected_setup], settings, trim_fraction=trim_fraction,
         progress=progress, score_training=True,

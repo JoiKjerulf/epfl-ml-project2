@@ -39,7 +39,7 @@ See the [data description](data-description.txt) for the columns in each file. T
 | Notebook | What to run |
 | --- | --- |
 | [Data exploration](notebooks/data_exploration.ipynb) | Run all cells to inspect trajectories, reward zones, velocity and neural activity in the development recordings. |
-| [Naive Bayes](notebooks/naive_bayes.ipynb) | Run sections 1–5 for the input comparisons and figures. Section 6 checks smoothing and the minimum firing rate. Section 4b reports the three unsmoothed inputs. |
+| [Naive Bayes](notebooks/naive_bayes.ipynb) | Run sections 1–5 for the input comparisons and figures. Section 6 checks smoothing and the minimum firing rate. Section 4b reports the three unsmoothed inputs. This notebook takes about 10 minutes to run based on the hardware used.|
 | [Tuning](notebooks/tuning.ipynb) | Use one of the two routes below to select a configuration and test it on DM038 and ML045. |
 | [Decoding](notebooks/decode.ipynb) | Run through the neuron profiles for the second OU032 session. To compare all ten sessions, run the setup cell and continue from **Train and test all recordings**. |
 
